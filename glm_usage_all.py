@@ -5,6 +5,9 @@ GLM Coding Plan 多 Profile 用量一键总览
 
 扫描 ~/.claude/profiles 下文件名包含 glm-flash 的 profile（与 ccc 工具共用同一批配置），
 并发调用智谱监控 API 查询各订阅套餐用量，排版对齐后一次性输出总览。
+EXCLUDE_PROFILES 中的 profile（如 03-api-glm-flash）不纳入总览，文件本身不受影响。
+另扫描全量 profile 按 base_url 域名归组，追加"API 余额"分区（deepseek 实查、
+aicodewith 占位），详见 balance_providers.py。
 
 用法:
     glmu                                  # 查询全部 glm-flash profile（默认，无交互）
@@ -31,10 +34,13 @@ _HERE = os.path.dirname(os.path.realpath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 from glm_usage_query import fetch_usage, fmt_ts  # noqa: E402
+from balance_providers import query_balances, fmt_amount  # noqa: E402
 
 # profile 目录与匹配关键字默认值
 DEFAULT_PROFILES_DIR = os.path.expanduser("~/.claude/profiles")
 DEFAULT_PATTERN = "glm-flash"
+# 不纳入总览的 profile（按文件名去扩展名精确匹配）
+EXCLUDE_PROFILES = {"03-api-glm-flash"}
 # 用量进度条样式与格数
 BAR_FILLED = "▰"
 BAR_EMPTY = "▱"
@@ -102,6 +108,19 @@ def usage_bar(pct) -> str:
 
 
 # ---------- 数据解析 ----------
+
+def list_profiles(directory: str, pattern: str) -> list:
+    """按关键字扫描 profile 目录，并剔除排除清单内的 profile
+
+    排除按文件名去扩展名后的完整名精确匹配（EXCLUDE_PROFILES），
+    前缀相似但不完全相等的名字不受影响。
+
+    返回:
+        排序后的 profile 文件路径列表
+    """
+    files = sorted(glob.glob(os.path.join(directory, "*{}*.json".format(pattern))))
+    return [f for f in files if os.path.splitext(os.path.basename(f))[0] not in EXCLUDE_PROFILES]
+
 
 def extract_token(path: str) -> str:
     """从 profile JSON 中递归查找 ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY
@@ -233,7 +252,27 @@ def query_profile(path: str) -> dict:
     return result
 
 
-def render(results: list, pattern: str) -> str:
+def render_balances(entries: list) -> list:
+    """渲染"API 余额"分区（账户级余额或占位/失败文案）
+
+    无条目时返回空列表，不输出分区。
+    """
+    if not entries:
+        return []
+    lines = [paint("API 余额", "1;36")]
+    name_width = max((dw(e["name"]) for e in entries), default=0)
+    for e in entries:
+        label = pad("◆ " + e["name"], name_width + 2)
+        if e["ok"]:
+            detail = "{}（充值 {} · 赠送 {}）".format(
+                fmt_amount(e["currency"], e["total"]), e["topped_up"], e["granted"])
+        else:
+            detail = e["error"]
+        lines.append(paint(label, "1") + " " + detail)
+    return lines
+
+
+def render(results: list, pattern: str, balances: list = None) -> str:
     """把查询结果排版为总览文本（对齐 + 配色 + 汇总提醒）"""
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     ok_list = [r for r in results if r["ok"]]
@@ -269,6 +308,9 @@ def render(results: list, pattern: str) -> str:
             lines.append(line)
         lines.append("")
 
+    # API 余额分区（GLM 各 profile 之后、汇总提醒之前）
+    lines.extend(render_balances(balances or []))
+
     # 汇总提醒：列出所有已用达到阈值的维度
     alerts = []
     for res in ok_list:
@@ -291,7 +333,7 @@ def main() -> int:
                         help="以 JSON 格式输出（供程序调用，如 Windows 悬浮小组件）")
     args = parser.parse_args()
 
-    files = sorted(glob.glob(os.path.join(args.dir, "*{}*.json".format(args.pattern))))
+    files = list_profiles(args.dir, args.pattern)
     if not files:
         print("错误: {} 下未找到文件名含 '{}' 的 profile".format(args.dir, args.pattern), file=sys.stderr)
         return 1
@@ -299,6 +341,11 @@ def main() -> int:
     # 并发查询（各 profile 相互独立，单个失败不影响其余）
     with ThreadPoolExecutor(max_workers=min(8, len(files))) as pool:
         results = list(pool.map(query_profile, files))
+
+    # API 余额阶段：扫全量 profile（含被总览排除的与不匹配 glm-flash 关键字的），
+    # 按账户去重后并发查询；占位条目不计入失败
+    all_profiles = sorted(glob.glob(os.path.join(args.dir, "*.json")))
+    balances = query_balances(all_profiles)
 
     if args.json:
         # 结构化输出：稳定契约，供 Windows 小组件等程序消费
@@ -315,11 +362,14 @@ def main() -> int:
                 }
                 for r in results
             ],
+            "balances": [dict(b) for b in balances],
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
-        print(render(results, args.pattern), end="")
-    return 0 if all(r["ok"] for r in results) else 1
+        print(render(results, args.pattern, balances), end="")
+    # 退出码：GLM 查询或余额真实请求失败计 1；占位条目不计
+    balance_fail = any((not b["ok"]) and b["kind"] != "placeholder" for b in balances)
+    return 0 if (all(r["ok"] for r in results) and not balance_fail) else 1
 
 
 if __name__ == "__main__":

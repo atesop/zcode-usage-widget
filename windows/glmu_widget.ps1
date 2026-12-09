@@ -6,6 +6,7 @@
 #          也可用 -WslCommand 显式指定完整命令覆盖推导结果
 # 行为: 启动即查询 + 每分钟自动刷新（-AutoRefreshSec 可调，0 关闭）；
 #       状态栏以身份色 chip 展示各订阅 5 小时窗口已用百分比（简写 01-w/02-z/03-a）；
+#       展开区尾部追加"API 余额"卡片（deepseek 实查 / aicodewith 占位，旧 JSON 自动跳过）；
 #       置顶、无边框、可拖动、记忆位置；可停靠屏幕四角（-Dock，拖动即解除）
 # 注意: 本文件必须保存为 UTF-8 with BOM（PowerShell 5.1 才能正确读中文）
 # =====================================================================
@@ -277,10 +278,71 @@ function Add-ProfileBlock($prof) {
     $script:contentPanel.Children.Add($card) | Out-Null
 }
 
+function Format-BalanceValue($b) {
+    # 余额条目值展示："¥168.92（充值 168.92 · 赠送 0.00）"（币种符号映射，未收录用代码）
+    $sym = switch ([string]$b.currency) {
+        "CNY" { '¥' }
+        "USD" { '$' }
+        default { [string]$b.currency }
+    }
+    return ("{0}{1}（充值 {2} · 赠送 {3}）" -f $sym, $b.total, $b.topped_up, $b.granted)
+}
+
+function Add-BalanceBlock($balances) {
+    # 向内容面板追加"API 余额"卡片（账户级余额 / 占位 / 失败三种条目）
+    # 旧版 JSON 无 balances 字段时 $balances 为 $null，安全跳过
+    $items = @($balances)
+    if ($items.Count -eq 0) { return }
+
+    $accent = $script:COLOR_ACCENT
+    $tint = "#0F" + $accent.Substring(1)
+    $edge = "#5C" + $accent.Substring(1)
+    $card = New-Object System.Windows.Controls.Border
+    $card.CornerRadius = "8"
+    $card.BorderBrush = Get-Brush $edge
+    $card.BorderThickness = "3,1,1,1"
+    $card.Background = Get-Brush $tint
+    $card.Margin = "0,8,0,0"
+    $card.Padding = "10,8,10,8"
+
+    $sp = New-Object System.Windows.Controls.StackPanel
+    $card.Child = $sp
+
+    $hdr = New-Object System.Windows.Controls.TextBlock
+    $rDot = New-Object System.Windows.Documents.Run("● ")
+    $rDot.FontSize = 10; $rDot.Foreground = Get-Brush $accent
+    $r1 = New-Object System.Windows.Documents.Run("API 余额")
+    $r1.FontWeight = "Bold"; $r1.FontSize = 12; $r1.Foreground = Get-Brush $script:COLOR_TEXT
+    [void]$hdr.Inlines.Add($rDot); [void]$hdr.Inlines.Add($r1)
+    $sp.Children.Add($hdr) | Out-Null
+
+    foreach ($b in $items) {
+        $row = New-Object System.Windows.Controls.TextBlock
+        if ($b.ok) {
+            $row.Text = [string]$b.name + "  " + (Format-BalanceValue $b)
+            $row.Foreground = Get-Brush $script:COLOR_TEXT
+        } elseif ([string]$b.kind -eq "placeholder") {
+            # 占位（如 aicodewith 无余额接口）：非失败，暗色展示
+            $row.Text = [string]$b.name + "  " + $b.error
+            $row.Foreground = Get-Brush $script:COLOR_DIM
+        } else {
+            $row.Text = [string]$b.name + "  " + $b.error
+            $row.Foreground = Get-Brush $script:COLOR_RED
+        }
+        $row.FontSize = 11
+        $row.Margin = "0,3,0,0"
+        $row.TextWrapping = "Wrap"
+        $sp.Children.Add($row) | Out-Null
+    }
+    $script:contentPanel.Children.Add($card) | Out-Null
+}
+
 function Update-Content($data) {
     # 用查询结果重建内容面板
     $script:contentPanel.Children.Clear()
     foreach ($prof in @($data.results)) { Add-ProfileBlock $prof }
+    # API 余额卡片（旧 JSON 无该字段时自动跳过）
+    Add-BalanceBlock $data.balances
 }
 
 function Set-Status([string]$text, [string]$color) {
