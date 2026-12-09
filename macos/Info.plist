@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 包标识：同时是 UserDefaults 的域名和单实例判定的依据 -->
+	<key>CFBundleIdentifier</key>
+	<string>com.glmu.widget</string>
+	<key>CFBundleName</key>
+	<string>glmu-widget</string>
+	<!-- 显示名：出现在系统设置的登录项列表里 -->
+	<key>CFBundleDisplayName</key>
+	<string>GLM 用量</string>
+	<key>CFBundleExecutable</key>
+	<string>glmu-widget</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh_CN</string>
+	<!-- 最低系统版本：所涉接口均不晚于 10.14 -->
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<!-- 无 Dock 图标、启动不激活应用 -->
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+</dict>
+</plist>

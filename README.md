@@ -6,7 +6,7 @@
 - 5 小时滚动窗口
 - 订阅周期额度池（含分模型用量明细）
 
-支持多 Profile 一键并发总览，并附带一个 Windows 桌面悬浮小组件。
+支持多 Profile 一键并发总览，并附带桌面悬浮小组件（Windows、macOS 各一版，行为对齐）。
 
 自 v1.1 起，总览尾部追加**"API 余额"分区**：按量计费的 API 服务余额一并展示
 （DeepSeek 与 aicodewith 均为实查；aicodewith 走主站平台查询接口）。
@@ -18,15 +18,27 @@
 ├── glm_usage_all.py      # 多 Profile 用量一键总览（终端排版 / JSON 输出）
 ├── balance_providers.py  # API 余额服务商适配层（识别 / 去重 / 查询）
 ├── tests/                # 单元测试（python3 -m unittest discover tests）
-└── windows/
-    ├── glmu_widget.ps1   # Windows 悬浮小组件（WPF，置顶可拖动，可停靠屏幕角落）
-    └── glmu_widget.vbs   # 双击启动器（隐藏控制台窗口，等待 WSL 就绪）
+├── windows/
+│   ├── glmu_widget.ps1   # Windows 悬浮小组件（WPF，置顶可拖动，可停靠屏幕角落）
+│   └── glmu_widget.vbs   # 双击启动器（隐藏控制台窗口，等待 WSL 就绪）
+└── macos/
+    ├── glmu_model.swift   # 纯逻辑：JSON 解码、派生规则、展示状态机、状态与缓存、几何规则
+    ├── glmu_widget.swift  # 界面与调度：悬浮面板、卡片与 chip、查询子进程、状态记忆
+    ├── build.sh           # 编译 + 组包 + ad-hoc 签名，产出 dist/glmu-widget.app（不入库）
+    ├── Info.plist         # 包标识、无 Dock 图标、最低系统版本
+    └── tests/
+        ├── test_model.swift      # 纯逻辑断言
+        ├── run.sh                # 编译并运行断言
+        ├── test_widget.swift     # 进程内集成测试：给面板投递鼠标事件，验证拖动、点击、折叠、关闭
+        ├── run_integration.sh    # 编译并运行集成测试
+        └── tools/                # 真启动的冒烟脚本与测试工具（说明见该目录的 README）
 ```
 
 ## 环境要求
 
 - Python 3.8+，仅标准库，无需 `pip install` 任何依赖
 - Windows 小组件需要 WSL2：小组件通过 `wsl.exe` 调用 WSL 内的 Python 脚本取数
+- macOS 小组件需要命令行工具（提供 `swiftc`，`xcode-select --install`）与系统自带的 `/usr/bin/python3`
 
 ## 快速开始
 
@@ -120,6 +132,65 @@ API 余额
 - 停靠态下折叠/展开或每轮刷新导致高度变化时自动重贴角（停靠边钉死不留缝）；
   显示器插拔/切换主屏时停靠态重贴角、自由态窗口漂出可见区则召回工作区右上角
 
+### 4. macOS 悬浮小组件
+
+原生 AppKit 小应用：Swift 源码用系统自带的 `swiftc` 编译，无第三方依赖。展示内容、配色规则、交互与
+Windows 版逐条对齐（标题行身份色 chip、订阅卡片、点击折叠、拖动、60 秒刷新、位置与折叠记忆）。
+制作流程、可照搬的做法和踩过的坑记在 `docs/macos-floating-widget-guide.md`，换一种数据源可以照着复刻。
+
+```bash
+bash macos/build.sh                   # 编译并签名，产出 macos/dist/glmu-widget.app（不入库）
+open macos/dist/glmu-widget.app       # 启动；也可以在 Finder 里双击
+bash macos/tests/run.sh               # 纯逻辑断言，不需要界面
+bash macos/tests/run_integration.sh   # 进程内集成测试：会短暂显示一个面板，不联网、不碰真实配置
+bash macos/tests/tools/selftest.sh    # 冒烟脚本与工具自己的脱机自测，不启动小组件
+bash macos/tests/tools/smoke_a.sh     # 真启动冒烟，不需输入、锁屏时也能跑：会反复关闭、重启小组件，3 到 4 分钟
+bash macos/tests/tools/smoke_b.sh     # 真启动冒烟，注入鼠标键盘输入（需已解锁）：拖动、点击、Esc、显示文本核对
+```
+
+两套冒烟开跑前会备份小组件的偏好、日志、缓存，结束后还原；小组件原先在运行就重新打开。需要真实输入的那套以及
+键盘焦点的端到端核对（`focus_check.sh`）还要求已解锁、终端有辅助功能权限，并且人不在电脑前：它们会移动鼠标、抢键盘焦点。
+详见 `macos/tests/tools/README.md`。
+
+- **开机自启**：系统设置 → 通用 → 登录项，把 `glmu-widget.app` 加进"打开时打开"
+- **交互**：点标题行手动刷新（折叠状态下点击 → 展开并刷新）；点内容区折叠；按住标题行拖动；
+  `Esc` 或 `×` 关闭；悬停 chip 看该订阅的剩余与重置时间
+- **键盘焦点**：启动和拖动都不抢，正在别的程序里打的字照常落在原处。
+  点过标题行或内容区后键盘焦点在小组件上，`Esc` 因此可用（与 Windows 版一致）；点别处即回到原来的程序
+- **自动刷新**：默认每 60 秒静默查询一次（启动即查首次），
+  `defaults write com.glmu.widget autoRefreshSec -int 0` 关闭；单次查询超过 25 秒强制结束
+- **失败处理**：查询失败时保留上一次成功的数据，标题旁标橙色"缓存"，内容区顶部写原因；
+  首次启动就失败、没有数据可回退时，原因写在标题行和内容区；所有订阅都失败时不覆盖缓存。
+  缓存在 `~/Library/Caches/glmu-widget/last.json`
+- **查询脚本定位**：从 `glmu-widget.app` 所在目录向上最多找 3 层目录里的 `glm_usage_all.py`
+  （留在仓库的 `macos/dist/` 下即可）。`.app` 被挪出仓库时显式指定完整命令，改后重启生效：
+
+  ```bash
+  defaults write com.glmu.widget queryCommand "/usr/bin/python3 /完整路径/glm_usage_all.py --json"
+  defaults delete com.glmu.widget queryCommand      # 恢复默认
+  ```
+
+- **状态记忆**：窗口位置（以左上角为锚点）、折叠状态、刷新间隔、命令覆盖都存在偏好域
+  `com.glmu.widget`（`defaults read com.glmu.widget` 可看）。窗口漂出所有屏幕的可见区时召回主屏右上角
+- **运行日志**：`~/Library/Logs/glmu-widget.log`，每次启动一行、每次查询一行，超过 256 KB 清空。
+  不记录覆盖命令的原文，代理变量只记有无
+- **重复启动**不会开出第二个窗口，而是把已有窗口提到前面
+- **与 SwiftBar 插件共存**：两者各自查询，互不影响
+
+**已知差异：联网走不走代理取决于启动方式。** 小组件自己不发网络请求，查询脚本的子进程继承小组件的环境：
+
+- 从 Finder 双击或由登录项启动：环境里没有代理变量，Python 按**系统代理设置**联网
+- 从终端启动（`open macos/dist/glmu-widget.app`）：`open` 会把终端的环境变量传给小组件。
+  若 `.zshrc` 里导出了 `http_proxy` / `https_proxy` / `no_proxy`，子进程会沿用它们
+
+所以"终端里启动能出数据"不完全等价于双击启动。启动日志里的 `代理变量=有/无` 记录了当次的实际情况；
+要按双击的效果验证，先清掉代理变量再启动：
+
+```bash
+env -u http_proxy -u https_proxy -u no_proxy -u HTTP_PROXY -u HTTPS_PROXY -u NO_PROXY \
+  open macos/dist/glmu-widget.app
+```
+
 ## 配置说明
 
 密钥有两种提供方式，均不进入本仓库：
@@ -143,6 +214,13 @@ API 余额
   自由态的漂出召回仍以主屏工作区为准
 - `glmu_widget.ps1` 必须保存为 **UTF-8 with BOM**（PowerShell 5.1 中文兼容），
   修改本文件时注意保留 BOM
+- macOS 小组件是本机构建、ad-hoc 签名的产物，系统对它的 Gatekeeper 评估是 rejected
+  （`spctl --assess --type execute macos/dist/glmu-widget.app`）。本机构建的不带隔离属性、照常启动；
+  拷到别的 Mac 上会被拦，换机器请在目标机上重新执行 `macos/build.sh`
+- macOS 小组件没有角落停靠（Windows 侧该功能已停用，不先于 Windows 实现）；
+  最低系统版本设为 macOS 13.0，只在 macOS 27.2 上实测过
+- macOS 小组件的窗口高度随订阅数和维度数增长，不做滚动（三个订阅约 480pt）；
+  订阅更多时会高过屏幕，底部的订阅看不到
 
 ## 许可证
 

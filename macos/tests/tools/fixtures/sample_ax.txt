@@ -1,0 +1,16 @@
+AXStaticText	14,279 63x17	value=GLM 用量
+AXButton	292,277 24x22	label=关闭
+AXStaticText	87,272 35x31	value=01-d 11%
+AXStaticText	127,272 36x31	value=02-d ✗
+AXStaticText	168,272 75x31	value=demo-plan-c 0%
+AXStaticText	25,237 282x16	value=● 01-demo-plan-a  〔max〕
+AXStaticText	25,217 282x16	value=5 小时窗口 11% 剩 89% · 重置 11-28 06:15 · glm-4.6=197
+AXStaticText	25,203 282x13	value=剩 89% · 重置 11-28 06:15
+AXStaticText	25,189 282x13	value=· glm-4.6=197
+AXStaticText	25,169 282x16	value=周额度 70% 剩 2000 · 重置 未知
+AXStaticText	25,155 282x13	value=剩 2000 · 重置 未知
+AXStaticText	25,113 282x16	value=● 02-demo-plan-b  〔〕
+AXStaticText	25,97 282x14	value=✗ HTTP 401：token 无效
+AXStaticText	25,55 282x16	value=● demo-plan-c  〔lite〕
+AXStaticText	25,35 282x16	value=5 小时窗口 0% 剩 9999 · 重置 12-01 08:30
+AXStaticText	25,21 282x13	value=剩 9999 · 重置 12-01 08:30

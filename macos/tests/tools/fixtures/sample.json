@@ -1,0 +1,14 @@
+{
+  "queried_at": "2026-11-28 02:00:00",
+  "pattern": "glm-coding-plan",
+  "results": [
+    {"name": "01-demo-plan-a", "ok": true, "level": "max",
+     "rows": [{"name": "5 小时窗口", "pct": 11, "extra": "剩 89%", "reset": "2026-11-28 06:15", "details": "glm-4.6=197"},
+              {"name": "周额度", "pct": 70.9, "extra": "剩 2000", "reset": "未知", "details": ""}],
+     "error": ""},
+    {"name": "02-demo-plan-b", "ok": false, "level": "", "rows": [], "error": "HTTP 401：token 无效"},
+    {"name": "demo-plan-c", "ok": true, "level": "lite",
+     "rows": [{"name": "5 小时窗口", "pct": 0.6, "extra": "剩 9999", "reset": "2026-12-01 08:30", "details": ""}],
+     "error": ""}
+  ]
+}

@@ -8,3 +8,6 @@ venv/
 
 # 运行日志（如有）
 log/
+
+# macOS 小组件的构建产物（bash macos/build.sh 生成，不入库）
+macos/dist/
