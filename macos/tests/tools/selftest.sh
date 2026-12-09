@@ -258,6 +258,105 @@ expect "空转储：退出码 1" "1" "$(check_rc "${FIXTURES}/sample.json" "${MU
 sed 's/"pct": 11,/"pct": 12,/' "${FIXTURES}/sample.json" > "${MUT}/data.json"
 expect "数据改了而界面没跟上：退出码 1" "1" "$(check_rc "${MUT}/data.json" "${FIXTURES}/sample_ax.txt")"
 
+echo "== 核对脚本（check_s4.py）：余额"
+# 期望值的规则同小组件，但在脚本里独立复算（不调用小组件的代码）：占位条目不出 chip；chip 的金额两位小数；
+# 余额卡片标题"API 余额"，成功条目显示余额值，占位与失败条目显示原因
+expect "带余额的样例转储与样例数据一致：退出码 0" "0" "$(check_rc "${FIXTURES}/balances.json" "${FIXTURES}/balances_ax.txt")"
+grep -v 'value=de ¥168.92' "${FIXTURES}/balances_ax.txt" > "${MUT}/no-balance-chip.txt"
+expect "界面少了一枚余额 chip：退出码 1" "1" "$(check_rc "${FIXTURES}/balances.json" "${MUT}/no-balance-chip.txt")"
+sed 's/de ¥168.92/de ¥168.93/' "${FIXTURES}/balances_ax.txt" > "${MUT}/balance-amount.txt"
+expect "余额 chip 的金额改了：退出码 1" "1" "$(check_rc "${FIXTURES}/balances.json" "${MUT}/balance-amount.txt")"
+{ cat "${FIXTURES}/balances_ax.txt"; printf 'AXStaticText\t0,0 1x1\tvalue=le ✗\n'; } > "${MUT}/placeholder-chip.txt"
+expect "占位条目多出一枚 chip：退出码 1" "1" "$(check_rc "${FIXTURES}/balances.json" "${MUT}/placeholder-chip.txt")"
+grep -v 'value=legacy  ' "${FIXTURES}/balances_ax.txt" > "${MUT}/no-placeholder-row.txt"
+expect "余额卡片少一行：退出码 1" "1" "$(check_rc "${FIXTURES}/balances.json" "${MUT}/no-placeholder-row.txt")"
+sed 's/"total": "168.92"/"total": "168.93"/' "${FIXTURES}/balances.json" > "${MUT}/balances.json"
+expect "余额数据改了而界面没跟上：退出码 1" "1" "$(check_rc "${MUT}/balances.json" "${FIXTURES}/balances_ax.txt")"
+sed 's/"balances": \[/"balances": "oops", "ignored": [/' "${FIXTURES}/balances.json" > "${MUT}/balances-not-array.json"
+grep -v 'value=de ¥\|value=ai ✗\|API 余额\|value=deepseek  \|value=aicodewith  余额\|value=legacy  ' "${FIXTURES}/balances_ax.txt" > "${MUT}/no-balances.txt"
+expect "balances 不是数组：当作没有余额，与不带余额的界面一致" "0" "$(check_rc "${MUT}/balances-not-array.json" "${MUT}/no-balances.txt")"
+# 脚本自己的规则：直接调它的函数，免得只在"拿录制好的转储核对"时才被间接触发
+# 用法: oracle <表达式>，表达式里 c 是 check_s4 模块；输出用 " / " 连接，方便与期望值逐项对照
+oracle() { "${PYTHON}" -c 'import sys; sys.path.insert(0, sys.argv[1]); import check_s4 as c; print(eval(sys.argv[2]))' "${TOOLS_DIR}" "${1}"; }
+# 这条期望值里有 "$3.00"，必须用单引号：双引号里的 $3 会被当成位置参数展开
+expect "金额两位小数；不是数字、nan 按 0；币种不分大小写，未收录的用代码本身" '¥12.50 / ¥0.00 / ¥0.00 / $3.00 / EUR7.00' \
+  "$(oracle '" / ".join(c.balance_amount(x) for x in [{"total": "12.5", "currency": "CNY"}, {"total": "abc", "currency": "cny"}, {"total": "nan", "currency": "CNY"}, {"total": " 3 ", "currency": "USD"}, {"total": "7", "currency": "EUR"}])')"
+expect "余额值文案按 JSON 原文，不补零" "¥171.9（充值 171.90 · 赠送 0）" \
+  "$(oracle 'c.balance_value({"currency": "CNY", "total": "171.9", "topped_up": "171.90", "granted": "0"})')"
+expect "占位条目不出 chip；失败条目出红叉 chip；卡片标题在前、三种条目各一行；缺的字段回空串" \
+  "GLM 用量 / ● API 余额 / de ¥168.92 / deepseek  ¥168.92（充值  · 赠送 ） / ai ✗ / aicodewith  x / legacy  y" \
+  "$(oracle '" / ".join(c.expected_values({"results": [], "balances": [{"name": "deepseek", "ok": True, "total": "168.92", "currency": "CNY"}, {"name": "aicodewith", "ok": False, "kind": "balance", "error": "x"}, {"name": "legacy", "ok": False, "kind": "placeholder", "error": "y"}]}))')"
+expect "占位判定不分大小写（同 ps1 的 -eq）；成功条目不算占位" "True / False" \
+  "$(oracle '" / ".join(str(c.is_placeholder(x)) for x in [{"ok": False, "kind": "Placeholder"}, {"ok": True, "kind": "placeholder"}])')"
+expect "balances 里有不是对象的元素：整组当没有（同小组件的解码规则）" "0 / 0 / 0 / 1" \
+  "$(oracle '" / ".join(str(len(c.balances_of(x))) for x in [{"balances": [{"name": "deepseek"}, None]}, {"balances": [{"name": "deepseek"}, "oops"]}, {"balances": [42]}, {"balances": [{"name": "deepseek"}]}])')"
+
+echo "== 核对脚本（check_s4.py）：放不下的 chip"
+# 标题行放不下的 chip 按规则不画，转储里就没有它。核对脚本自己分不出"按规则没画"和"该画没画"，
+# 所以由离屏渲染工具按小组件的真实排版算出清单交给它（snapshot --hidden）。
+# 清单两行：fresh 是不带"缓存"小标时藏起的 chip，stale 是带小标时藏起的，chip 文字之间用制表符分隔。
+# 不给清单时保持严格：缺 chip 一律算不一致
+# 用法: check_rc3 <JSON> <转储> <清单>
+check_rc3() { local rc=0; "${PYTHON}" "${TOOLS_DIR}/check_s4.py" "${1}" "${2}" "${3}" >/dev/null 2>&1 || rc=$?; echo "${rc}"; }
+grep -v 'value=ai ✗' "${FIXTURES}/balances_ax.txt" > "${MUT}/no-failed-chip.txt"
+printf 'fresh\t\nstale\t\n' > "${MUT}/hidden-none.txt"
+printf 'fresh\tai ✗\tde ¥168.92\nstale\t\n' > "${MUT}/hidden-fresh.txt"
+printf 'fresh\t\nstale\tai ✗\n' > "${MUT}/hidden-stale.txt"
+printf 'fresh\t× nope\nstale\t\n' > "${MUT}/hidden-unknown.txt"
+printf 'fresh\t● API 余额\nstale\t\n' > "${MUT}/hidden-not-chip.txt"
+{ cat "${FIXTURES}/balances_ax.txt"; printf 'AXStaticText\t60,273 24x12\tvalue=缓存\n'; } > "${MUT}/stale-badge.txt"
+grep -v 'value=ai ✗' "${MUT}/stale-badge.txt" > "${MUT}/stale-badge-no-chip.txt"
+grep -v 'value=legacy  ' "${MUT}/no-failed-chip.txt" > "${MUT}/no-chip-no-row.txt"
+expect "不给清单：缺一枚 chip 仍然退出码 1" "1" "$(check_rc "${FIXTURES}/balances.json" "${MUT}/no-failed-chip.txt")"
+expect "清单是空的：缺一枚 chip 仍然退出码 1" "1" "$(check_rc3 "${FIXTURES}/balances.json" "${MUT}/no-failed-chip.txt" "${MUT}/hidden-none.txt")"
+expect "缺的 chip 在 fresh 清单里、界面不带小标：退出码 0" "0" "$(check_rc3 "${FIXTURES}/balances.json" "${MUT}/no-failed-chip.txt" "${MUT}/hidden-fresh.txt")"
+expect "缺的 chip 只在 stale 清单里、界面不带小标：退出码 1" "1" "$(check_rc3 "${FIXTURES}/balances.json" "${MUT}/no-failed-chip.txt" "${MUT}/hidden-stale.txt")"
+expect "界面带着缓存小标：小标不算多出的文本" "0" "$(check_rc3 "${FIXTURES}/balances.json" "${MUT}/stale-badge.txt" "${MUT}/hidden-none.txt")"
+expect "界面带着缓存小标：按 stale 清单算，退出码 0" "0" "$(check_rc3 "${FIXTURES}/balances.json" "${MUT}/stale-badge-no-chip.txt" "${MUT}/hidden-stale.txt")"
+expect "界面带着缓存小标：fresh 清单里的不算，退出码 1" "1" "$(check_rc3 "${FIXTURES}/balances.json" "${MUT}/stale-badge-no-chip.txt" "${MUT}/hidden-fresh.txt")"
+expect "清单只管 chip：卡片少一行仍然退出码 1" "1" "$(check_rc3 "${FIXTURES}/balances.json" "${MUT}/no-chip-no-row.txt" "${MUT}/hidden-fresh.txt")"
+expect "清单里有 JSON 里没有的 chip：退出码 2" "2" "$(check_rc3 "${FIXTURES}/balances.json" "${MUT}/no-failed-chip.txt" "${MUT}/hidden-unknown.txt")"
+expect "清单里列的不是 chip：退出码 2" "2" "$(check_rc3 "${FIXTURES}/balances.json" "${MUT}/no-failed-chip.txt" "${MUT}/hidden-not-chip.txt")"
+expect "清单文件不存在：退出码 2" "2" "$(check_rc3 "${FIXTURES}/balances.json" "${MUT}/no-failed-chip.txt" "${MUT}/no-such-list.txt")"
+# 文本匹配类的断言要包进 expect：直接用共用库的 has，计数进的是另一套，不影响这里的汇总和退出码
+out="$("${PYTHON}" "${TOOLS_DIR}/check_s4.py" "${FIXTURES}/balances.json" "${MUT}/no-failed-chip.txt" "${MUT}/hidden-fresh.txt" 2>&1)"
+expect "输出里写明按规则未显示几枚" "是" "$(matches '按规则未显示 1 枚 chip: ai ✗' "${out}" && echo 是 || echo 不)"
+expect "一致的那一行仍以'S4 一致：N 条'开头，另注明未显示的 chip 数" "是" \
+  "$(matches '^S4 一致：16 条文本逐项吻合（另有 1 枚 chip 按规则未显示）$' "${out}" && echo 是 || echo 不)"
+# 两个订阅的 chip 文字相同（简写与百分比都一样）。清单按个数抵扣：许藏一枚，界面上就得留一枚
+cat > "${MUT}/twins.json" <<'JSON'
+{"queried_at": "2026-12-09 02:00:00", "results": [
+  {"name": "01-alpha", "ok": true, "level": "", "rows": [{"name": "5 小时窗口", "pct": 10, "extra": "", "reset": "未知", "details": ""}], "error": ""},
+  {"name": "01-aardvark", "ok": true, "level": "", "rows": [{"name": "5 小时窗口", "pct": 10, "extra": "", "reset": "未知", "details": ""}], "error": ""}]}
+JSON
+# 用法: twins_dump <画了几枚同文的 chip> <输出文件>
+# （不用 seq 1 N：macOS 的 seq 1 0 会倒数输出两行，"画 0 枚"就成了画 2 枚）
+twins_dump() {
+  local drawn=0 twin
+  {
+    printf 'AXStaticText\t14,14 63x17\tvalue=GLM 用量\n'
+    while [ "${drawn}" -lt "$1" ]; do
+      printf 'AXStaticText\t83,3 30x31\tvalue=01-a 10%%\n'
+      drawn=$(( drawn + 1 ))
+    done
+    for twin in 01-alpha 01-aardvark; do
+      printf 'AXStaticText\t14,50 282x16\tvalue=● %s  〔〕\n' "${twin}"
+      printf 'AXStaticText\t14,70 282x16\tvalue=5 小时窗口 10%%  · 重置 未知\n'
+      printf 'AXStaticText\t14,90 282x13\tvalue= · 重置 未知\n'
+    done
+  } > "$2"
+}
+twins_dump 2 "${MUT}/twins-both.txt"
+twins_dump 1 "${MUT}/twins-one.txt"
+twins_dump 0 "${MUT}/twins-none.txt"
+printf 'fresh\t01-a 10%%\nstale\t\n' > "${MUT}/hidden-twins.txt"
+# 对照条件：三份转储里 chip 的行数确实是 2、1、0
+expect "对照条件：三份同文 chip 的转储里 chip 各有 2、1、0 行" "2 1 0" \
+  "$(for f in both one none; do printf '%s%s ' "$(grep -c 'value=01-a 10%' "${MUT}/twins-${f}.txt")" ""; done | sed 's/ $//')"
+expect "对照条件：两枚同文 chip 都画了的转储是一致的" "0" "$(check_rc "${MUT}/twins.json" "${MUT}/twins-both.txt")"
+expect "两枚同文 chip 画了一枚、清单许藏一枚：退出码 0" "0" "$(check_rc3 "${MUT}/twins.json" "${MUT}/twins-one.txt" "${MUT}/hidden-twins.txt")"
+expect "两枚同文 chip 一枚都没画、清单只许藏一枚：退出码 1" "1" "$(check_rc3 "${MUT}/twins.json" "${MUT}/twins-none.txt" "${MUT}/hidden-twins.txt")"
+
 echo "== 用户状态的备份与还原（backup_user_state、restore_user_state；用一次性偏好域 ${SELFTEST_DOMAIN}）"
 # 把 lib.sh 里指向小组件自己的那几个变量改指到一次性偏好域和临时目录
 DOMAIN="${SELFTEST_DOMAIN}"

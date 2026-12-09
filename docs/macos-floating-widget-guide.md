@@ -32,10 +32,12 @@
 
 **要改的**（都和数据含义绑在一起）：
 
-- 数据契约与输出校验：`UsagePayload`、`ProfileResult`、`QuotaRow`、`classifyOutput`（`glmu_model.swift:72`、`43`、`14`、`176`）
-- 派生规则：怎么简写、怎么配色、怎么格式化、取哪一行来显示（`glmu_model.swift:251` 到 `311`）
+- 数据契约与输出校验：`UsagePayload`、`ProfileResult`、`QuotaRow`、`BalanceEntry`（API 余额条目，2026-12-09 增）、`classifyOutput`（`glmu_model.swift:72`、`43`、`14`、`176`）
+- 派生规则：怎么简写、怎么配色、怎么格式化、取哪一行来显示（`glmu_model.swift:251` 到 `311`）；
+  余额的派生规则同在模型文件里：`balanceChipInfo`（余额 chip，占位条目返回 `nil`）、`balanceLines`（余额卡片各行）、
+  `balanceValueText`、`balanceAmountText`、`currencySymbol`
 - 展示状态机与失败文案：`DisplayState`、`failureText`（`glmu_model.swift:342`、`324`）
-- 视图：`ChipView`、`BarRowView`、`CardView` 与标题文字（`glmu_widget.swift:166`、`215`、`279`、`443`）
+- 视图：`ChipView`、`BarRowView`、`CardView`（订阅卡片与"API 余额"卡片共用外壳，`CardView.balance` 是余额卡片的工厂）与标题文字（`glmu_widget.swift:166`、`215`、`279`、`443`）
 - 配色与排版常量：`Palette`、`Layout`（`glmu_widget.swift:14`、`44`）
 - 包标识与显示名：`macos/Info.plist`
 

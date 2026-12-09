@@ -1,0 +1,20 @@
+{
+  "queried_at": "2026-12-09 02:00:00",
+  "pattern": "glm-coding-plan",
+  "results": [
+    {"name": "01-demo-plan-a", "ok": true, "level": "max",
+     "rows": [{"name": "5 小时窗口", "pct": 11, "extra": "剩 89%", "reset": "2026-12-09 06:15", "details": "glm-4.6=197"}],
+     "error": ""},
+    {"name": "02-demo-plan-b", "ok": true, "level": "pro",
+     "rows": [{"name": "5 小时窗口", "pct": 70.9, "extra": "剩 2000", "reset": "未知", "details": ""}],
+     "error": ""}
+  ],
+  "balances": [
+    {"name": "deepseek", "ok": true, "kind": "balance", "currency": "CNY",
+     "total": "168.92", "granted": "0.00", "topped_up": "168.92", "error": ""},
+    {"name": "aicodewith", "ok": false, "kind": "balance", "currency": null,
+     "total": null, "granted": null, "topped_up": null, "error": "余额查询失败：HTTP 429"},
+    {"name": "legacy", "ok": false, "kind": "placeholder", "currency": null,
+     "total": null, "granted": null, "topped_up": null, "error": "余额需网页查询（sk- token 无余额接口）"}
+  ]
+}

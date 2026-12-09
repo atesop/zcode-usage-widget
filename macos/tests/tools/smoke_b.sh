@@ -21,7 +21,7 @@ TAB=$'\t'
 
 # ---------- 前置 ----------
 # 先查前置条件，都满足了才建临时目录、备份：条件不满足时什么都不留
-build_tools envcheck probe || exit 2
+build_tools envcheck probe snapshot || exit 2
 if locked; then
   echo "!! 屏幕处于锁定状态，输入类冒烟无法进行"; exit 3
 fi
@@ -86,7 +86,17 @@ echo "首启：窗口 ${BOUNDS}，元素数 $(run_probe text | sed -nE 's/^元�
 # ---------- S4 数据一致性 ----------
 echo "== S4：显示内容与 JSON 逐项核对（期望值由 Python 按 Windows 版规则独立复算）"
 run_probe text > "${WORK}/ax.txt"
-"${PYTHON}" "${TOOLS_DIR}/check_s4.py" "${CACHE}" "${WORK}/ax.txt" \
+# 标题行放不下的 chip 按规则不画，转储里没有它。哪几枚放不下由离屏渲染工具按小组件的真实排版算出清单，
+# 交给核对脚本（清单按当前源码排版；SMOKE_APP 指向别的构建时，两边排法不同的话这条会失败）。
+# 不给清单时核对脚本是严格的，缺 chip 一律算不一致
+hidden_list=""
+if "${BIN_DIR}/snapshot" --hidden "${CACHE}" "${WORK}/hidden.txt"; then
+  hidden_list="${WORK}/hidden.txt"
+else
+  bad "算不出放不下的 chip 清单（离屏渲染工具运行失败），下面这条按不给清单核对：有 chip 放不下时会失败"
+fi
+# shellcheck disable=SC2086
+"${PYTHON}" "${TOOLS_DIR}/check_s4.py" "${CACHE}" "${WORK}/ax.txt" ${hidden_list:+"${hidden_list}"} \
   && ok "卡片与 chip 的文本与 JSON 一致" || bad "显示内容与 JSON 不一致（见上）"
 has "标题文字在" $'\tvalue=GLM 用量$' "$(cat "${WORK}/ax.txt")"
 has "关闭按钮在（读屏标签为'关闭'）" '^AXButton.*label=关闭' "$(cat "${WORK}/ax.txt")"

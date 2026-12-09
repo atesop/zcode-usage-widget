@@ -45,6 +45,11 @@ enum WidgetIntegrationTest {
         print("  FAIL  \(name)")
     }
 
+    /// 只记录、不计入通过与失败：给人看的测量值，不是断言
+    private static func info(_ name: String) {
+        print("  INFO  \(name)")
+    }
+
     /// 精确相等
     private static func check<T: Equatable>(_ name: String, _ got: T, _ want: T) {
         if got == want {
@@ -66,6 +71,23 @@ enum WidgetIntegrationTest {
     /// 从偏好域里取数；取不到给 -1，断言自然不成立
     private static func stored(_ store: KeyValueStore, _ key: String) -> CGFloat {
         CGFloat((store.object(forKey: key) as? NSNumber)?.doubleValue ?? -1)
+    }
+
+    /// 富文本在指定位置的前景色，写成 "#RRGGBB"；取不到颜色时返回占位文字，断言自然不成立
+    private static func colorHex(_ text: NSAttributedString, at index: Int = 0) -> String {
+        guard index < text.length,
+              let color = text.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor,
+              let srgb = color.usingColorSpace(.sRGB) else { return "（取不到颜色）" }
+        return String(format: "#%02X%02X%02X", Int((srgb.redComponent * 255).rounded()),
+                      Int((srgb.greenComponent * 255).rounded()), Int((srgb.blueComponent * 255).rounded()))
+    }
+
+    /// 富文本在指定位置的字号；取不到字体时返回 -1
+    private static func fontSize(_ text: NSAttributedString, at index: Int = 0) -> CGFloat {
+        guard index < text.length, let font = text.attribute(.font, at: index, effectiveRange: nil) as? NSFont else {
+            return -1
+        }
+        return font.pointSize
     }
 
     /// 反复让出 run loop，直到条件成立或超时（查询结果是在主队列上回来的）
@@ -183,6 +205,12 @@ enum WidgetIntegrationTest {
         func dataBlocksHidden() -> Bool {
             content.subviews.filter { !($0 is BackgroundEffect) && !($0 is TitleRowView) }.allSatisfy(\.isHidden)
         }
+        /// 余额卡片：标题以"● API 余额"开头的那张卡片；没画时为 nil
+        func balanceCard(in view: NSView) -> CardView? {
+            view.subviews.compactMap { $0 as? CardView }.first {
+                ($0.subviews.first as? TextLabel)?.text.string.hasPrefix("● API 余额") == true
+            }
+        }
         func titleClick() {
             click(atScreen: screen(titleRow, NSPoint(x: 40, y: 18)))
         }
@@ -214,10 +242,12 @@ enum WidgetIntegrationTest {
             for subview in view.subviews where !subview.isHidden { problems += clippedLabels(in: subview) }
             return problems
         }
-        func checkLayout(_ content: ContentView, blockCount: Int, tag: String = "") {
+        /// 摆出来的间距、卡片高度、文字不被裁掉三项检查。blockLabel 说明数据块数为什么是这个数
+        func checkLayout(_ content: ContentView, blockCount: Int, tag: String = "",
+                         blockLabel: String = "数据块数与订阅数一致") {
             content.layoutSubtreeIfNeeded()
             let blocks = content.subviews.filter { !($0 is BackgroundEffect) && !($0 is TitleRowView) }
-            check("\(tag)数据块数与订阅数一致", CGFloat(blocks.count), CGFloat(blockCount))
+            check("\(tag)\(blockLabel)", CGFloat(blocks.count), CGFloat(blockCount))
             if let last = blocks.last, let lastFrame = last.superview.map({ last.convert(last.bounds, to: $0) }) {
                 check("\(tag)最后一块的底边 + 下内边距 = 内容高度", lastFrame.maxY + Layout.insetBottom, content.bounds.height)
             } else {
@@ -242,6 +272,8 @@ enum WidgetIntegrationTest {
             check("\(tag)换行的文字不被自己的框裁掉", clippedLabels(in: content).joined(separator: "；"), "")
         }
         checkLayout(content, blockCount: 3)
+        // 样例没有 balances：不出余额 chip、不画余额卡片。旧 JSON 与升级前写下的缓存都走这条路径
+        check("没有 balances 时不画余额卡片", balanceCard(in: content) == nil ? "没画" : "画了", "没画")
 
         // ---- 命中：标题文字、卡片、内容区空白处都不会穿透出面板 ----
         check("标题文字处命中的是标题行自己", hit(titleRow, NSPoint(x: 40, y: 18)) is TitleRowView ? "是" : "否", "是")
@@ -282,6 +314,53 @@ enum WidgetIntegrationTest {
         titleRow.layoutSubtreeIfNeeded()
         func tooltip(at point: NSPoint) -> String {
             titleRow.view(titleRow, stringForToolTip: 0, point: point, userData: nil)
+        }
+        /// 同上，问的是指定的标题行（后面几个场景各有新面板）
+        func tooltip(on title: TitleRowView, at point: NSPoint) -> String {
+            title.view(title, stringForToolTip: 0, point: point, userData: nil)
+        }
+        /// 标题行里可见的文字标签
+        func titleLabels(of title: TitleRowView) -> [String] {
+            title.subviews.compactMap { $0 as? TextLabel }.filter { !$0.isHidden }.map { $0.text.string }
+        }
+        /// 标题行的全部 chip，含放不下而隐藏的；顺带确保已经排过版
+        func chips(of title: TitleRowView) -> [ChipView] {
+            title.layoutSubtreeIfNeeded()
+            return title.subviews.compactMap { $0 as? ChipView }
+        }
+        func shownShorts(of title: TitleRowView) -> [String] {
+            chips(of: title).filter { !$0.isHidden }.map(\.info.short)
+        }
+        /// 可见的 chip 有没有互相重叠、有没有压到 × 上；返回问题描述，空数组表示都没问题
+        func chipLayoutProblems(of title: TitleRowView) -> [String] {
+            let shown = chips(of: title).filter { !$0.isHidden }
+            let close = title.subviews.compactMap { $0 as? CloseButton }.first?.frame ?? .zero
+            var problems: [String] = []
+            for (earlier, later) in zip(shown, shown.dropFirst()) where earlier.frame.maxX > later.frame.minX {
+                problems.append("\(earlier.info.short) 与 \(later.info.short) 重叠")
+            }
+            if let last = shown.last, last.frame.maxX > close.minX {
+                problems.append("\(last.info.short) 压到 × 上")
+            }
+            return problems
+        }
+        /// 最后一枚可见 chip 的右边到 × 左边的距离；没有可见 chip 时为 -1
+        func roomBeforeClose(of title: TitleRowView) -> CGFloat {
+            let close = title.subviews.compactMap { $0 as? CloseButton }.first?.frame ?? .zero
+            return chips(of: title).filter { !$0.isHidden }.last.map { close.minX - $0.frame.maxX } ?? -1
+        }
+        /// 整体提示：问的是状态区里紧挨最后一枚可见 chip 右侧的空隙，那才是登记了整体提示的区域
+        /// （标题文字上不登记提示；放不下而隐藏的 chip 留着 (0,0) 起的旧 frame，后一个场景专门验它不抢答）
+        func overallTooltip(of title: TitleRowView) -> String {
+            let last = chips(of: title).filter { !$0.isHidden }.last
+            return tooltip(on: title, at: NSPoint(x: (last?.frame.maxX ?? 0) + 1, y: last?.frame.midY ?? title.bounds.midY))
+        }
+        /// 第一枚可见 chip 的左边缘，到它左边那个文字标签右边缘的距离。小标可见时那是"缓存"小标，否则是标题；
+        /// 应等于 TitleRowView.statusGap。现有的检查只管 chip 之间、chip 与 × ，不管 chip 压没压到小标上
+        func gapBeforeFirstChip(of title: TitleRowView) -> CGFloat {
+            let first = chips(of: title).first { !$0.isHidden }
+            let left = title.subviews.compactMap { $0 as? TextLabel }.filter { !$0.isHidden }.last
+            return (first?.frame.minX ?? 0) - (left?.frame.maxX ?? 0)
         }
         let visibleChips = titleRow.subviews.compactMap { $0 as? ChipView }.filter { !$0.isHidden }
         if let first = visibleChips.first, let last = visibleChips.last {
@@ -428,6 +507,280 @@ enum WidgetIntegrationTest {
         let header = longContent.subviews.compactMap { $0 as? CardView }.first?.subviews.first as? TextLabel
         check("长订阅名确实换成了多行（确认测到了换行）", (header?.frame.height ?? 0) > 30 ? "是" : "否", "是")
         longPanel.close()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+
+        // ---- 余额：2 个订阅，加成功、失败、占位各一个余额条目 ----
+        // 规则对齐 ps1:295-342（卡片）与 433-461（chip）：余额 chip 排在订阅 chip 之后；占位条目只在卡片里占一行，不出 chip。
+        // 占位条目的原因取历史原文；历史上的占位条目名叫 aicodewith，这里为了三种条目并存另起了名字
+        let balancesURL = work.appendingPathComponent("balances.json")
+        let balances = """
+        {"queried_at": "2026-12-09 02:00:00", "pattern": "glm-flash", "results": [
+          {"name": "01-wanghao-glm-flash-bigmodel", "ok": true, "level": "max",
+           "rows": [{"name": "5 小时窗口", "pct": 11, "extra": "剩 89%", "reset": "2026-12-09 06:15", "details": ""}],
+           "error": ""},
+          {"name": "02-zhengtong-glm-flash", "ok": true, "level": "pro",
+           "rows": [{"name": "5 小时窗口", "pct": 70.9, "extra": "剩 2000", "reset": "未知", "details": ""}],
+           "error": ""}],
+         "balances": [
+          {"name": "deepseek", "ok": true, "kind": "balance", "currency": "CNY",
+           "total": "168.92", "granted": "0.00", "topped_up": "168.92", "error": ""},
+          {"name": "aicodewith", "ok": false, "kind": "balance", "currency": null,
+           "total": null, "granted": null, "topped_up": null, "error": "余额查询失败：HTTP 429"},
+          {"name": "legacy", "ok": false, "kind": "placeholder", "currency": null,
+           "total": null, "granted": null, "topped_up": null, "error": "余额需网页查询（sk- token 无余额接口）"}]}
+        """
+        do {
+            try balances.write(to: balancesURL, atomically: true, encoding: .utf8)
+        } catch {
+            bad("写余额样例失败: \(error)")
+            finish()
+        }
+        _ = startExtra("/bin/cat \(balancesURL.path)")
+        func balanceShown() -> Bool {
+            newestPanel().map { balanceCard(in: $0.1) != nil } ?? false
+        }
+        check("余额场景：带余额的数据到达，画出余额卡片", wait(10, balanceShown) ? "是" : "否", "是")
+        guard let (balPanel, balContent, balTitle) = newestPanel() else {
+            bad("余额场景：面板没有出现")
+            finish()
+        }
+        checkLayout(balContent, blockCount: 3, tag: "余额：", blockLabel: "数据块数 = 2 张订阅卡片 + 余额卡片")
+
+        // 卡片：认"最后一张卡片"，标题对得上才说明余额卡片排在订阅卡片之后
+        let balanceTexts = balContent.subviews.compactMap { $0 as? CardView }.last?.subviews
+            .compactMap { ($0 as? TextLabel)?.text } ?? []
+        func cardLine(_ index: Int) -> NSAttributedString? { index < balanceTexts.count ? balanceTexts[index] : nil }
+        func cardString(_ index: Int) -> String { cardLine(index)?.string ?? "（没有第 \(index) 行）" }
+        func cardColor(_ index: Int, at offset: Int = 0) -> String {
+            cardLine(index).map { colorHex($0, at: offset) } ?? "（没有第 \(index) 行）"
+        }
+        func cardFontSize(_ index: Int, at offset: Int = 0) -> CGFloat {
+            cardLine(index).map { fontSize($0, at: offset) } ?? -1
+        }
+        let balanceCard = balContent.subviews.compactMap { $0 as? CardView }.last
+        check("余额：最后一张卡片的标题（排在订阅卡片之后）", cardString(0), "● API 余额")
+        check("余额：标题的圆点用标题色", cardColor(0), "#89B4FA")
+        check("余额：标题文字用正文色", cardColor(0, at: 2), "#CDD6F4")
+        check("余额：标题文字 12 号", cardFontSize(0, at: 2), 12)
+        check("余额：成功条目一行，名称后两个空格，金额按原文",
+              cardString(1), "deepseek  ¥168.92（充值 168.92 · 赠送 0.00）")
+        check("余额：成功条目是正文色", cardColor(1), "#CDD6F4")
+        check("余额：失败条目一行，红字显示原因", cardString(2), "aicodewith  余额查询失败：HTTP 429")
+        check("余额：失败条目是红字", cardColor(2), "#F38BA8")
+        check("余额：占位条目一行，暗色显示原因", cardString(3), "legacy  余额需网页查询（sk- token 无余额接口）")
+        check("余额：占位条目是暗色", cardColor(3), "#9399B2")
+        check("余额：条目行 11 号", cardFontSize(1), 11)
+        check("余额：卡片共四行（标题加三个条目）", CGFloat(balanceTexts.count), 4)
+        check("余额：卡片的读屏标签", balanceCard?.accessibilityLabel() ?? "（卡片不在）", "API 余额")
+
+        // 标题行：订阅 chip 在前、余额 chip 在后；占位条目不出 chip
+        balTitle.layoutSubtreeIfNeeded()
+        let balanceChips = balTitle.subviews.compactMap { $0 as? ChipView }
+        check("余额：标题行一共四枚 chip（占位条目不占）", CGFloat(balanceChips.count), 4)
+        let shownBalanceChips = balanceChips.filter { !$0.isHidden }
+        check("余额：可见 chip 四枚，订阅在前、余额在后", shownBalanceChips.map(\.info.short), ["01-w", "02-z", "de", "ai"])
+        if shownBalanceChips.count == 4 {
+            let (deepseek, aicodewith) = (shownBalanceChips[2], shownBalanceChips[3])
+            check("余额：成功条目的 chip 下行是两位小数的金额", deepseek.info.valueText ?? "（无）", "¥168.92")
+            // 颜色取自 chip 实际画的富文本，不比模型字段（字段由纯逻辑断言管）
+            check("余额：成功条目的 chip 下行画成正文色", deepseek.bottom.map { colorHex($0) } ?? "（没有下行）", "#CDD6F4")
+            check("余额：失败条目的 chip 下行是红叉", aicodewith.info.valueText ?? "（无）", "✗")
+            check("余额：失败条目的 chip 下行画成红色", aicodewith.bottom.map { colorHex($0) } ?? "（没有下行）", "#F38BA8")
+            check("余额：chip 上行画成标题色（ps1:445）", colorHex(deepseek.top), "#89B4FA")
+            check("余额：悬停在成功条目的 chip 上得到该账户的提示",
+                  tooltip(on: balTitle, at: NSPoint(x: deepseek.frame.midX, y: deepseek.frame.midY)), deepseek.info.tooltip)
+            check("余额：成功条目的提示文案", deepseek.info.tooltip, "deepseek 余额 ¥168.92（充值 168.92 · 赠送 0.00）")
+            check("余额：失败条目的提示带原因", aicodewith.info.tooltip, "aicodewith 余额查询失败: 余额查询失败：HTTP 429")
+        } else {
+            bad("余额：可见 chip 不是四枚，余额 chip 的内容与悬停提示未测")
+        }
+        let balanceOverall = overallTooltip(of: balTitle)
+        check("余额：整体提示的首行是订阅成功数（不含余额）",
+              balanceOverall.hasPrefix("更新于 ") && balanceOverall.contains(" · 2/2") ? "是" : "否", "是")
+        check("余额：整体提示在订阅各行之后列出余额 chip 的提示",
+              balanceOverall.components(separatedBy: "\n").filter { $0.contains(" 余额") },
+              ["deepseek 余额 ¥168.92（充值 168.92 · 赠送 0.00）", "aicodewith 余额查询失败: 余额查询失败：HTTP 429"])
+        check("余额：整体提示不含占位条目", balanceOverall.contains("legacy") ? "含" : "不含", "不含")
+
+        // 折叠：内容区连同余额卡片隐藏，余额 chip 留在标题行上
+        let expandedHeight = balPanel.frame.height
+        click(in: balPanel, balContent, NSPoint(x: 60, y: 70))
+        check("余额：点内容区后折叠为 58 高", balPanel.frame.height, 58)
+        check("余额：折叠后余额 chip 仍在（收起态看得到余额）",
+              balTitle.subviews.compactMap { $0 as? ChipView }.filter { !$0.isHidden }.map(\.info.short),
+              ["01-w", "02-z", "de", "ai"])
+        check("余额：折叠后余额卡片随数据块隐藏", balanceCard?.isHidden ?? false ? "是" : "否", "是")
+        // 展开回去，后面的场景用展开态
+        let queriesBeforeExpand = queryLines()
+        click(in: balPanel, balTitle, NSPoint(x: 40, y: 18))
+        check("余额：折叠态点标题行展开", balPanel.frame.height, expandedHeight)
+        wait(10) { queryLines() > queriesBeforeExpand }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        balPanel.close()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+
+        // ---- 标题行容量：2 个订阅（百分比 100%）加 2 个余额，带不带"缓存"小标都要 4 枚全可见 ----
+        // 标题行实宽 302（窗口 330 减左右内边距各 14）。百分比 100% 时订阅 chip 最宽，带小标又少 24pt：
+        // 这是本机常见组合（2 个订阅、2 个余额账户，金额不足四位整数）里最紧的情形。
+        // 带小标的状态出现在启动时和任何一次查询失败时，所以单独立一个面板：查询命令先睡 3 秒，趁查询在途时量
+        func writeSample(_ json: String, to url: URL, _ what: String) {
+            do {
+                try json.write(to: url, atomically: true, encoding: .utf8)
+            } catch {
+                bad("写\(what)样例失败: \(error)")
+                finish()
+            }
+        }
+        let capacityURL = work.appendingPathComponent("capacity.json")
+        writeSample("""
+        {"queried_at": "2026-12-09 02:00:00", "pattern": "glm-flash", "results": [
+          {"name": "01-wanghao-glm-flash-bigmodel", "ok": true, "level": "max",
+           "rows": [{"name": "5 小时窗口", "pct": 100, "extra": "剩 0%", "reset": "2026-12-09 06:15", "details": ""}],
+           "error": ""},
+          {"name": "02-zhengtong-glm-flash", "ok": true, "level": "pro",
+           "rows": [{"name": "5 小时窗口", "pct": 100, "extra": "剩 0", "reset": "未知", "details": ""}],
+           "error": ""}],
+         "balances": [
+          {"name": "deepseek", "ok": true, "kind": "balance", "currency": "CNY",
+           "total": "168.92", "granted": "0.00", "topped_up": "168.92", "error": ""},
+          {"name": "aicodewith", "ok": true, "kind": "balance", "currency": "CNY",
+           "total": "12.5", "granted": "12.50", "topped_up": "0.00", "error": ""}]}
+        """, to: capacityURL, "容量")
+        /// 最新面板显示的是不是容量样例：认首枚 chip 的下行（上一份样例是 11%）
+        func capacityShown() -> Bool {
+            newestPanel().map { chips(of: $0.2).first?.info.valueText == "100%" } ?? false
+        }
+        _ = startExtra("/bin/cat \(capacityURL.path)")
+        check("容量场景：数据到达", wait(10, capacityShown) ? "是" : "否", "是")
+        guard let (capPanel, _, capTitle) = newestPanel() else {
+            bad("容量场景：面板没有出现")
+            finish()
+        }
+        check("容量：对照条件——查询成功后不带缓存小标", titleLabels(of: capTitle).contains("缓存") ? "带" : "不带", "不带")
+        check("容量：不带小标时 4 枚全可见", shownShorts(of: capTitle), ["01-w", "02-z", "de", "ai"])
+        check("容量：不带小标时 chip 不重叠、不压到 ×", chipLayoutProblems(of: capTitle).joined(separator: "；"), "")
+        check("容量：不带小标时第一枚 chip 从标题右侧 6pt 开始", gapBeforeFirstChip(of: capTitle), 6)
+        info("容量：不带小标时最后一枚 chip 离 × 还有 \(Int(roomBeforeClose(of: capTitle)))pt")
+        capPanel.close()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+
+        let queriesBeforeStale = queryLines()
+        _ = startExtra("sleep 3; /bin/cat \(capacityURL.path)")
+        check("容量（带小标）：面板带着缓存数据出面", wait(10, capacityShown) ? "是" : "否", "是")
+        guard let (stalePanel, _, staleTitle) = newestPanel() else {
+            bad("容量（带小标）：面板没有出现")
+            finish()
+        }
+        check("容量（带小标）：对照条件——查询在途，此刻带着缓存小标", titleLabels(of: staleTitle).contains("缓存") ? "带" : "不带", "带")
+        check("容量（带小标）：4 枚全可见", shownShorts(of: staleTitle), ["01-w", "02-z", "de", "ai"])
+        check("容量（带小标）：chip 不重叠、不压到 ×", chipLayoutProblems(of: staleTitle).joined(separator: "；"), "")
+        check("容量（带小标）：第一枚 chip 从小标右侧 6pt 开始，不压到小标上", gapBeforeFirstChip(of: staleTitle), 6)
+        info("容量（带小标）：最后一枚 chip 离 × 还有 \(Int(roomBeforeClose(of: staleTitle)))pt")
+        check("容量（带小标）：整体提示里两条余额都在", overallTooltip(of: staleTitle)
+              .components(separatedBy: "\n").filter { $0.contains(" 余额") }.count, 2)
+        wait(10) { queryLines() > queriesBeforeStale }
+        stalePanel.close()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+
+        // ---- 放不下：4 个订阅加 2 个余额，只画放得下的，画出来的不重叠、不压到 × ----
+        // 紧凑间距下这一组是 5/6：第 5 枚放得下（余 16pt），第 6 枚放不下（差 27pt），两边都不擦边。
+        // 规则是逐枚判断：某一枚放不下就跳过它，后面更窄的仍可能画得下
+        let overflowURL = work.appendingPathComponent("overflow.json")
+        writeSample("""
+        {"queried_at": "2026-12-09 02:00:00", "pattern": "glm-flash", "results": [
+          {"name": "01-wanghao-glm-flash-bigmodel", "ok": true, "level": "max",
+           "rows": [{"name": "5 小时窗口", "pct": 11, "extra": "剩 89%", "reset": "2026-12-09 06:15", "details": ""}], "error": ""},
+          {"name": "02-zhengtong-glm-flash", "ok": true, "level": "pro",
+           "rows": [{"name": "5 小时窗口", "pct": 70.9, "extra": "剩 2000", "reset": "未知", "details": ""}], "error": ""},
+          {"name": "03-api-glm-flash", "ok": true, "level": "lite",
+           "rows": [{"name": "5 小时窗口", "pct": 5, "extra": "剩 95%", "reset": "未知", "details": ""}], "error": ""},
+          {"name": "04-fourth-plan", "ok": true, "level": "max",
+           "rows": [{"name": "5 小时窗口", "pct": 100, "extra": "剩 0%", "reset": "未知", "details": ""}], "error": ""}],
+         "balances": [
+          {"name": "deepseek", "ok": true, "kind": "balance", "currency": "CNY",
+           "total": "168.92", "granted": "0.00", "topped_up": "168.92", "error": ""},
+          {"name": "aicodewith", "ok": true, "kind": "balance", "currency": "CNY",
+           "total": "12.5", "granted": "12.50", "topped_up": "0.00", "error": ""}]}
+        """, to: overflowURL, "放不下")
+        /// 最新面板显示的是不是"放不下"样例：认 chip 总数（4 个订阅加 2 个余额）
+        func overflowShown() -> Bool {
+            newestPanel().map { chips(of: $0.2).count == 6 && !titleLabels(of: $0.2).contains("缓存") } ?? false
+        }
+        _ = startExtra("/bin/cat \(overflowURL.path)")
+        check("放不下场景：数据到达", wait(10, overflowShown) ? "是" : "否", "是")
+        guard let (overPanel, overContent, overTitle) = newestPanel() else {
+            bad("放不下场景：面板没有出现")
+            finish()
+        }
+        let overChips = chips(of: overTitle)
+        check("放不下：对照条件——一共 6 枚 chip，确实放不下", overChips.count == 6 && shownShorts(of: overTitle).count < 6 ? "是" : "否", "是")
+        check("放不下：前 5 枚可见，第 6 枚不画", shownShorts(of: overTitle), ["01-w", "02-z", "03-a", "04-f", "de"])
+        check("放不下：画出来的 chip 不重叠、不压到 ×", chipLayoutProblems(of: overTitle).joined(separator: "；"), "")
+        info("放不下：画出来的最后一枚离 × 还有 \(Int(roomBeforeClose(of: overTitle)))pt")
+        let overflowTip = overallTooltip(of: overTitle).components(separatedBy: "\n")
+        check("放不下：整体提示仍列出全部条目（首行加 6 条）", CGFloat(overflowTip.count), 7)
+        check("放不下：没画出来的余额 chip 的提示也在", overflowTip.last ?? "（没有）", "aicodewith 余额 ¥12.5（充值 0.00 · 赠送 12.50）")
+        check("放不下：余额卡片照常列出两个条目",
+              overContent.subviews.compactMap { $0 as? CardView }.last?.subviews.compactMap { ($0 as? TextLabel)?.text.string } ?? [],
+              ["● API 余额", "deepseek  ¥168.92（充值 168.92 · 赠送 0.00）", "aicodewith  ¥12.5（充值 0.00 · 赠送 12.50）"])
+        overPanel.close()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+
+        // ---- 跳过宽的、画出窄的：逐枚判断的另一半 ----
+        // 3 个订阅加 3 个余额：第 5 枚（金额很长）放不下，被跳过；第 6 枚（红叉，很窄）照常画出来。
+        // 被跳过的那枚留在 (0,0) 起的旧位置上，宽度一直盖到前两枚 chip 之间的空隙：
+        // 悬停在那个空隙上，应答的必须是整体提示，不能是这枚没画出来的 chip
+        let skipURL = work.appendingPathComponent("skip.json")
+        writeSample("""
+        {"queried_at": "2026-12-09 02:00:00", "pattern": "glm-flash", "results": [
+          {"name": "01-wanghao-glm-flash-bigmodel", "ok": true, "level": "max",
+           "rows": [{"name": "5 小时窗口", "pct": 11, "extra": "剩 89%", "reset": "2026-12-09 06:15", "details": ""}], "error": ""},
+          {"name": "02-zhengtong-glm-flash", "ok": true, "level": "pro",
+           "rows": [{"name": "5 小时窗口", "pct": 70.9, "extra": "剩 2000", "reset": "未知", "details": ""}], "error": ""},
+          {"name": "03-api-glm-flash", "ok": true, "level": "lite",
+           "rows": [{"name": "5 小时窗口", "pct": 5, "extra": "剩 95%", "reset": "未知", "details": ""}], "error": ""}],
+         "balances": [
+          {"name": "deepseek", "ok": true, "kind": "balance", "currency": "CNY",
+           "total": "168.92", "granted": "0.00", "topped_up": "168.92", "error": ""},
+          {"name": "aicodewith", "ok": true, "kind": "balance", "currency": "CNY",
+           "total": "123456789012345", "granted": "0.00", "topped_up": "123456789012345", "error": ""},
+          {"name": "kimi", "ok": false, "kind": "balance", "currency": null,
+           "total": null, "granted": null, "topped_up": null, "error": "余额查询失败：HTTP 500"}]}
+        """, to: skipURL, "跳过")
+        /// 最新面板显示的是不是这一份样例：认余额卡片里的 kimi 那一行（卡片总是列出全部条目，上一份样例里没有它）
+        func skipArrived() -> Bool {
+            newestPanel().map {
+                ($0.1.subviews.compactMap { $0 as? CardView }.last?.subviews
+                    .contains { (($0 as? TextLabel)?.text.string.hasPrefix("kimi  ")) ?? false }) ?? false
+            } ?? false
+        }
+        _ = startExtra("/bin/cat \(skipURL.path)")
+        check("跳过场景：数据到达", wait(10, skipArrived) ? "是" : "否", "是")
+        guard let (skipPanel, skipContent, skipTitle) = newestPanel() else {
+            bad("跳过场景：面板没有出现")
+            finish()
+        }
+        let skipChips = chips(of: skipTitle)
+        check("跳过：对照条件——一共 6 枚 chip（3 个订阅加 3 个余额条目）", CGFloat(skipChips.count), 6)
+        check("跳过：放不下的第 5 枚被跳过，更窄的第 6 枚照常画出", shownShorts(of: skipTitle), ["01-w", "02-z", "03-a", "de", "ki"])
+        check("跳过：被跳过的是金额很长的那一枚", skipChips.filter(\.isHidden).map(\.info.short), ["ai"])
+        check("跳过：画出来的 chip 不重叠、不压到 ×", chipLayoutProblems(of: skipTitle).joined(separator: "；"), "")
+        if let hidden = skipChips.first(where: \.isHidden), let first = skipChips.first {
+            let gap = NSPoint(x: first.frame.maxX + 1.5, y: first.frame.midY)
+            check("跳过：对照条件——被跳过的 chip 留在 (0,0) 起的旧位置，宽度盖到了前两枚 chip 之间的空隙",
+                  hidden.frame.contains(gap) ? "盖到" : "盖不到", "盖到")
+            check("跳过：悬停在 chip 之间的空隙上得到整体提示，不被没画出来的 chip 抢答",
+                  tooltip(on: skipTitle, at: gap), overallTooltip(of: skipTitle))
+        } else {
+            bad("跳过：找不到被跳过的 chip，悬停提示的回归断言未测")
+        }
+        check("跳过：整体提示仍列出全部条目（首行加 6 条）",
+              CGFloat(overallTooltip(of: skipTitle).components(separatedBy: "\n").count), 7)
+        check("跳过：余额卡片照常列出三个条目",
+              skipContent.subviews.compactMap { $0 as? CardView }.last?.subviews.compactMap { ($0 as? TextLabel)?.text.string } ?? [],
+              ["● API 余额", "deepseek  ¥168.92（充值 168.92 · 赠送 0.00）",
+               "aicodewith  ¥123456789012345（充值 123456789012345 · 赠送 0.00）", "kimi  余额查询失败：HTTP 500"])
+        skipPanel.close()
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         finish()
     }

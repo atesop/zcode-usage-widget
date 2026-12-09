@@ -6,9 +6,12 @@
 //           也不占单实例锁（锁在正式入口里才获取）。用户的小组件开着也能跑，锁屏也能跑
 // 构建: 同目录 build.sh 的 snapshot 目标。和小组件的源码一起编译：界面源码复制一份、只去掉入口标记（@main），
 //       入口由本文件提供，界面源码本身不改
-// 用法: snapshot <输出目录> <样例 JSON>
-// 输出: 每种状态一张 PNG；另有两份可访问文本转储（ax_primary.txt、ax_sample.txt）和对应的数据
-//       （样例 JSON 本身、sample.json），交给 check_s4.py 做进程内的核对
+// 用法: snapshot <输出目录> <样例 JSON> [余额样例 JSON]
+//       snapshot --hidden <查询结果 JSON> <清单文件>
+//         不出面板：按小组件的真实排版算出标题行放不下、按规则不画的 chip，写成清单给 check_s4.py。
+//         清单两行：fresh 是不带"缓存"小标时藏起的 chip，stale 是带小标时藏起的，chip 文字之间用制表符分隔
+// 输出: 每种状态一张 PNG；另有可访问文本转储（ax_primary.txt、ax_sample.txt、ax_many.txt，给了余额样例时再加 ax_balances.txt）
+//       和对应的数据（样例 JSON 本身、sample.json、many.json），交给 check_s4.py 做进程内的核对
 // 面板会真的在屏幕上出现一小会儿（离屏渲染要求视图已经布局），摆在屏幕左侧，不挡右上角正在运行的小组件
 import AppKit
 
@@ -27,25 +30,39 @@ enum SnapshotTool {
     private static var primaryURL = URL(fileURLWithPath: "/")
     /// 三个订阅都成功的数据（代码里拼出来的），第 9 张与第二份核对用
     private static var sampleURL = URL(fileURLWithPath: "/")
+    /// 带余额的样例数据（可选的第三个参数），第 12 张与第三份核对用；没给时不出第 12 张
+    private static var balancesURL: URL?
+    /// 自检没过：--hidden 单独排版的结果与真实面板里排出来的不一致
+    private static var hiddenOracleMismatch = false
 
     static func main() {
         setvbuf(stdout, nil, _IONBF, 0)
         _ = NSApplication.shared.setActivationPolicy(.accessory)
         let arguments = CommandLine.arguments
-        guard arguments.count == 3 else {
-            print("用法: snapshot <输出目录> <样例 JSON>")
+        if arguments.count == 4, arguments[1] == "--hidden" {
+            exit(writeHiddenList(from: URL(fileURLWithPath: arguments[2]), to: URL(fileURLWithPath: arguments[3])))
+        }
+        guard arguments.count == 3 || arguments.count == 4 else {
+            print("用法: snapshot <输出目录> <样例 JSON> [余额样例 JSON]\n      snapshot --hidden <查询结果 JSON> <清单文件>")
             exit(2)
         }
         out = URL(fileURLWithPath: arguments[1])
         primaryURL = URL(fileURLWithPath: arguments[2])
+        if arguments.count == 4 {
+            balancesURL = URL(fileURLWithPath: arguments[3])
+        }
         sampleURL = out.appendingPathComponent("sample.json")
         // 查询命令按空白切分，路径里有空格的话 cat 命令会被拆错，这里直接拒绝
-        if out.path.contains(" ") || primaryURL.path.contains(" ") {
-            print("!! 输出目录与样例 JSON 的路径里不能有空格：\(out.path) \(primaryURL.path)")
+        if out.path.contains(" ") || primaryURL.path.contains(" ") || balancesURL?.path.contains(" ") == true {
+            print("!! 输出目录与样例 JSON 的路径里不能有空格：\(out.path) \(primaryURL.path) \(balancesURL?.path ?? "")")
             exit(2)
         }
         guard (try? String(contentsOf: primaryURL, encoding: .utf8)) != nil else {
             print("!! 读不到样例数据 \(primaryURL.path)")
+            exit(2)
+        }
+        if let balancesURL = balancesURL, (try? String(contentsOf: balancesURL, encoding: .utf8)) == nil {
+            print("!! 读不到余额样例数据 \(balancesURL.path)")
             exit(2)
         }
         do {
@@ -55,7 +72,41 @@ enum SnapshotTool {
             exit(2)
         }
         renderAll()
-        exit(0)
+        exit(hiddenOracleMismatch ? 1 : 0)
+    }
+
+    /// 按小组件的真实排版，算一份查询结果在标题行里哪些 chip 画得出来、哪些放不下。
+    /// 标题行单独排版、不放进窗口：chip 可不可见只取决于文字的宽度和标题行的宽度（302，同 ContentView 的摆法）。
+    /// 这种排法与真实面板是否一致，由 renderAll 里第 11 种状态的自检核对
+    private static func splitChips(payload: UsagePayload, stale: Bool) -> (shown: [String], hidden: [String]) {
+        let row = TitleRowView()
+        row.frame = NSRect(x: 0, y: 0, width: Layout.width - Layout.insetLeft - Layout.insetRight, height: TitleRowView.height)
+        row.render(.ready(payload: payload, stale: stale))
+        row.layoutSubtreeIfNeeded()
+        func text(_ chip: ChipView) -> String { (chip.accessibilityValue() as? String) ?? "" }
+        let chips = row.subviews.compactMap { $0 as? ChipView }
+        return (chips.filter { !$0.isHidden }.map(text), chips.filter(\.isHidden).map(text))
+    }
+
+    /// --hidden：读一份查询结果（--json 的原文），算出不带、带"缓存"小标时各藏起哪些 chip，写成清单。返回退出码
+    private static func writeHiddenList(from jsonURL: URL, to listURL: URL) -> Int32 {
+        guard let raw = try? String(contentsOf: jsonURL, encoding: .utf8), case .success(let payload) = classifyOutput(stdout: raw, stderr: "") else {
+            print("!! 读不了查询结果 \(jsonURL.path)（应当是查询脚本 --json 输出的原文）")
+            return 2
+        }
+        // 带小标时标题行少放得下一枚 chip，两种状态各算一遍
+        let lines = [(key: "fresh", hidden: splitChips(payload: payload, stale: false).hidden),
+                     (key: "stale", hidden: splitChips(payload: payload, stale: true).hidden)]
+            .map { [$0.key] + $0.hidden }.map { $0.joined(separator: "\t") }
+        do {
+            try (lines.joined(separator: "\n") + "\n").write(to: listURL, atomically: true, encoding: .utf8)
+        } catch {
+            print("!! 写清单失败 \(listURL.path): \(error)")
+            return 2
+        }
+        let count = lines.map { $0.components(separatedBy: "\t").count - 1 }
+        print("放不下的 chip：不带小标 \(count[0]) 枚，带小标 \(count[1]) 枚，清单写入 \(listURL.path)")
+        return 0
     }
 
     /// 让主线程的 run loop 转一段时间（等查询出结果、等布局）
@@ -268,6 +319,35 @@ enum SnapshotTool {
             let visible = NSScreen.screens.first?.visibleFrame ?? .zero
             print("    屏幕可见区高 \(Int(visible.height))，窗口 \(Int(panel.frame.height)) 高，左上角离可见区顶部 \(Int(visible.maxY - panel.frame.maxY))")
             snapshot(content, named: "11-many-profiles")
+            writeDump(panel, named: "ax_many")
+            // 自检：--hidden 是把标题行单独排版算的，结果要与这个真实面板里排出来的逐枚一致
+            if let raw = try? String(contentsOf: manyURL, encoding: .utf8), case .success(let payload) = classifyOutput(stdout: raw, stderr: ""),
+               let row = content.subviews.compactMap({ $0 as? TitleRowView }).first {
+                row.layoutSubtreeIfNeeded()
+                let shown = row.subviews.compactMap { $0 as? ChipView }.filter { !$0.isHidden }
+                    .map { ($0.accessibilityValue() as? String) ?? "" }
+                let alone = splitChips(payload: payload, stale: false).shown
+                if shown == alone {
+                    print("自检：算放不下清单用的单独排版与真实面板一致（可见 \(shown.count) 枚，放不下 \(payload.chips.count - shown.count) 枚）")
+                } else {
+                    print("!! 自检：算放不下清单用的单独排版与真实面板不一致：面板里可见 \(shown.count) 枚，单独排版可见 \(alone.count) 枚")
+                    hiddenOracleMismatch = true
+                }
+            } else {
+                print("!! 自检：取不到第 11 种状态的数据或标题行")
+                hiddenOracleMismatch = true
+            }
+        }
+
+        // 12 余额：两个订阅，加成功、失败、占位各一个余额条目（样例由可选的第三个参数给出）。
+        // 标题行在订阅 chip 之后多出两枚余额 chip（占位条目不出 chip），内容区末尾多一张"API 余额"卡片
+        if let balancesURL = balancesURL {
+            withWidget(cached: nil, command: "/bin/cat \(balancesURL.path)") { panel, content in
+                snapshot(content, named: "12-balances")
+                writeDump(panel, named: "ax_balances")
+            }
+        } else {
+            print("没有给余额样例，不出第 12 种状态")
         }
     }
 

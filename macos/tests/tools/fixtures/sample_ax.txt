@@ -1,8 +1,8 @@
 AXStaticText	14,279 63x17	value=GLM 用量
 AXButton	292,277 24x22	label=关闭
-AXStaticText	87,272 35x31	value=01-d 11%
-AXStaticText	127,272 36x31	value=02-d ✗
-AXStaticText	168,272 75x31	value=demo-plan-c 0%
+AXStaticText	83,272 31x31	value=01-d 11%
+AXStaticText	117,272 32x31	value=02-d ✗
+AXStaticText	152,272 71x31	value=demo-plan-c 0%
 AXStaticText	25,237 282x16	value=● 01-demo-plan-a  〔max〕
 AXStaticText	25,217 282x16	value=5 小时窗口 11% 剩 89% · 重置 11-28 06:15 · glm-4.6=197
 AXStaticText	25,203 282x13	value=剩 89% · 重置 11-28 06:15

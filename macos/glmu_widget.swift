@@ -10,12 +10,12 @@ import AppKit
 
 // MARK: - 配色与排版常量
 
-/// 界面配色（ps1:95-104 里未放进纯逻辑文件的部分；绿黄红灰在模型文件里）
+/// 界面配色（色值常量在模型文件里）
 enum Palette {
-    /// 正文（ps1:95）
-    static let text = NSColor(hex: "#CDD6F4")
-    /// 标题与档位（ps1:96）
-    static let accent = NSColor(hex: "#89B4FA")
+    /// 正文（ps1:96）
+    static let text = NSColor(hex: HEX_TEXT)
+    /// 标题与档位（ps1:97）
+    static let accent = NSColor(hex: HEX_ACCENT)
     /// 维度名（ps1:101）
     static let name = NSColor(hex: "#BAC1D9")
     /// 分模型明细（ps1:272）
@@ -165,9 +165,12 @@ final class TextLabel: PassiveView, ContentBlocking {
 /// 状态栏 chip：身份色圆角块，上行简写、下行百分比（ps1:304-323）
 final class ChipView: PassiveView {
     let info: ChipInfo
-    private let top: NSAttributedString
-    private let bottom: NSAttributedString?
-    private static let paddingX: CGFloat = 6      // ps1:311
+    /// 上下两行的富文本。draw 画的就是这两段；不设为私有，是为了让测试核对画出来的颜色
+    let top: NSAttributedString
+    let bottom: NSAttributedString?
+    /// 左右内边距。ps1:377 是 6；这里取 4，是为了让"2 个订阅 + 2 个余额"的 chip 在 302 宽的标题行里
+    /// 带上"缓存"小标也放得下（设计稿 2026-12-09 §2.2 实测：按 6 排会丢最后一枚余额 chip）
+    private static let paddingX: CGFloat = 4
     private static let paddingY: CGFloat = 2
     private static let radius: CGFloat = 8        // ps1:307
     private static let topLineHeight: CGFloat = 13
@@ -275,7 +278,7 @@ final class BarRowView: PassiveView, ContentBlocking {
     }
 }
 
-/// 订阅卡片：身份色淡底、左侧粗描边；标题"● 名称 〔档位〕"，下面每个维度一组行（ps1:176-278）
+/// 卡片外壳：强调色淡底、左侧粗描边（ps1:176-214）。订阅卡片与"API 余额"卡片共用（ps1:295-342）
 final class CardView: PassiveView, ContentBlocking {
     let marginTop: CGFloat = 8      // ps1:187
     private let accent: NSColor
@@ -285,8 +288,18 @@ final class CardView: PassiveView, ContentBlocking {
     private static let borderWidth: CGFloat = 1    // ps1:185 其余三边细描边
     private static let padding: CGFloat = 8        // ps1:188
 
-    init(_ profile: ProfileResult) {
-        accent = NSColor(hex: accentHex(profile.name))
+    /// 指定构造器：给定强调色与拼好的各行
+    init(accentHex: String, rows: [(NSView & ContentBlocking)]) {
+        accent = NSColor(hex: accentHex)
+        self.rows = rows
+        super.init(frame: NSRect(x: 0, y: 0, width: Layout.width, height: 60))
+        rows.forEach { addSubview($0) }
+    }
+
+    /// 订阅卡片：标题"● 名称 〔档位〕"，下面每个维度一组行（ps1:176-278）
+    convenience init(_ profile: ProfileResult) {
+        let hex = accentHex(profile.name)
+        let accent = NSColor(hex: hex)
         var rows: [(NSView & ContentBlocking)] = []
         rows.append(TextLabel(join([
             attributed("● ", size: 10, color: accent),
@@ -308,11 +321,35 @@ final class CardView: PassiveView, ContentBlocking {
             // 该订阅查询失败：红字显示原因，不影响其他卡片（ps1:203-214）
             rows.append(TextLabel(attributed("✗ " + profile.error, size: 11, color: Palette.red), marginTop: 2))
         }
-        self.rows = rows
-        super.init(frame: NSRect(x: 0, y: 0, width: Layout.width, height: 60))
-        rows.forEach { addSubview($0) }
+        self.init(accentHex: hex, rows: rows)
         // 卡片自己只是容器：读屏时读它的名字和里面的各行
         setAccessibilityLabel(profile.name)
+    }
+
+    /// "API 余额"卡片（ps1:295-342）：标题"● API 余额"，每个条目一行，颜色由模型给的色调决定。
+    /// 强调色固定用标题色，不按名称取身份色（ps1:301）。没有条目时返回 nil：旧 JSON 没有余额，不画空卡片
+    static func balance(_ payload: UsagePayload) -> CardView? {
+        let lines = balanceLines(payload.balances)
+        guard !lines.isEmpty else { return nil }
+        var rows: [(NSView & ContentBlocking)] = [TextLabel(join([
+            attributed("● ", size: 10, color: Palette.accent),
+            attributed("API 余额", size: 12, color: Palette.text, weight: .bold),
+        ]))]
+        for line in lines {
+            rows.append(TextLabel(attributed(line.text, size: 11, color: color(for: line.tone)), marginTop: 3))
+        }
+        let card = CardView(accentHex: HEX_ACCENT, rows: rows)
+        card.setAccessibilityLabel("API 余额")
+        return card
+    }
+
+    /// 色调 → 颜色
+    private static func color(for tone: TextTone) -> NSColor {
+        switch tone {
+        case .text: return Palette.text
+        case .dim: return Palette.dim
+        case .red: return Palette.red
+        }
     }
 
     required init?(coder: NSCoder) {
@@ -451,8 +488,12 @@ final class TitleRowView: NSView, ContentBlocking, NSViewToolTipOwner {
     private var drag = DragTracker()
 
     static let height: CGFloat = 36
-    private static let chipSpacing: CGFloat = 5      // ps1:340
-    private static let statusGap: CGFloat = 10
+    /// chip 之间的间距。ps1:406 是 5；取 3 的原因同 ChipView.paddingX
+    private static let chipSpacing: CGFloat = 3
+    /// 标题（及"缓存"小标）到第一枚 chip 的间距；原为 10，收紧的原因同上
+    private static let statusGap: CGFloat = 6
+    /// 最后一枚 chip 与 × 之间至少留的空隙；原为 6，收紧的原因同上
+    private static let closeGap: CGFloat = 2
 
     init() {
         super.init(frame: NSRect(x: 0, y: 0, width: 100, height: Self.height))
@@ -524,7 +565,7 @@ final class TitleRowView: NSView, ContentBlocking, NSViewToolTipOwner {
 
         let statusX = x + Self.statusGap
         // 状态文字和 chip 都不许压到 × 上
-        let limit = closeX - 6
+        let limit = closeX - Self.closeGap
         var cursor = statusX
         if let statusLabel = statusLabel {
             let available = max(0, limit - statusX)
@@ -533,8 +574,9 @@ final class TitleRowView: NSView, ContentBlocking, NSViewToolTipOwner {
                                        height: statusLabel.singleLineSize.height)
             cursor = statusX + statusLabel.frame.width
         }
+        // 放不下的 chip 不画：订阅或余额的 chip 多到挤不下时，宁可少显示，也不挤到 × 上。
+        // 逐枚判断——某一枚放不下就跳过它，后面更窄的仍可能画得下；没画出来的 chip 信息仍在整体悬停提示里
         for chip in chips {
-            // 放不下的 chip 不画：订阅简写很长时宁可少显示一个，也不挤到 × 上
             if cursor + chip.frame.width <= limit {
                 chip.frame.origin = NSPoint(x: cursor, y: centerY - chip.frame.height / 2)
                 chip.isHidden = false
@@ -567,8 +609,10 @@ final class TitleRowView: NSView, ContentBlocking, NSViewToolTipOwner {
         }
     }
 
+    /// 问某个位置该显示哪段提示。只看画出来的 chip：放不下而隐藏的 chip 还留在 (0,0) 起的旧位置上，
+    /// 宽的那枚会盖到状态区，不排除的话它会在 chip 之间的空隙上抢答
     func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData: UnsafeMutableRawPointer?) -> String {
-        for chip in chips.reversed() where chip.frame.contains(point) {
+        for chip in chips.reversed() where !chip.isHidden && chip.frame.contains(point) {
             return chip.info.tooltip
         }
         return overallTooltip
@@ -1010,6 +1054,10 @@ final class WidgetController {
         }
         if let payload = state.payload {
             blocks += payload.results.map { CardView($0) }
+            // 订阅卡片之后追加余额卡片；没有余额条目时不画（ps1:344-349）
+            if let balanceCard = CardView.balance(payload) {
+                blocks.append(balanceCard)
+            }
         }
         return blocks
     }

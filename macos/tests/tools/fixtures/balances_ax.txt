@@ -1,0 +1,17 @@
+AXStaticText	14,280 63x17	value=GLM 用量
+AXButton	292,278 24x22	label=关闭
+AXStaticText	83,273 31x31	value=01-d 11%
+AXStaticText	117,273 32x31	value=02-d 70%
+AXStaticText	152,273 49x31	value=de ¥168.92
+AXStaticText	204,273 17x31	value=ai ✗
+AXStaticText	25,238 282x16	value=● 01-demo-plan-a  〔max〕
+AXStaticText	25,218 282x16	value=5 小时窗口 11% 剩 89% · 重置 12-09 06:15 · glm-4.6=197
+AXStaticText	25,204 282x13	value=剩 89% · 重置 12-09 06:15
+AXStaticText	25,190 282x13	value=· glm-4.6=197
+AXStaticText	25,148 282x16	value=● 02-demo-plan-b  〔pro〕
+AXStaticText	25,128 282x16	value=5 小时窗口 70% 剩 2000 · 重置 未知
+AXStaticText	25,114 282x13	value=剩 2000 · 重置 未知
+AXStaticText	25,72 282x16	value=● API 余额
+AXStaticText	25,55 282x14	value=deepseek  ¥168.92（充值 168.92 · 赠送 0.00）
+AXStaticText	25,38 282x14	value=aicodewith  余额查询失败：HTTP 429
+AXStaticText	25,21 282x14	value=legacy  余额需网页查询（sk- token 无余额接口）

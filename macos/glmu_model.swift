@@ -73,17 +73,21 @@ struct UsagePayload: Decodable, Equatable {
     var queriedAt: String
     var pattern: String
     var results: [ProfileResult]
+    /// API 余额条目；没有 balances 字段的旧 JSON 里是空数组
+    var balances: [BalanceEntry]
 
-    init(queriedAt: String, pattern: String, results: [ProfileResult]) {
+    init(queriedAt: String, pattern: String, results: [ProfileResult], balances: [BalanceEntry] = []) {
         self.queriedAt = queriedAt
         self.pattern = pattern
         self.results = results
+        self.balances = balances
     }
 
     private enum CodingKeys: String, CodingKey {
         case queriedAt = "queried_at"
         case pattern
         case results
+        case balances
     }
 
     /// results 逐个解码：单个订阅结构异常时只把它降级成失败订阅，不拖垮整体
@@ -92,7 +96,59 @@ struct UsagePayload: Decodable, Equatable {
         queriedAt = looseString(c, .queriedAt)
         pattern = looseString(c, .pattern)
         results = try c.decode([ProfileFallback].self, forKey: .results).map(\.value)
+        // balances 是增量字段：缺失、为 null、不是数组都当没有，不让它拖垮订阅数据
+        balances = (try? c.decodeIfPresent([BalanceEntry].self, forKey: .balances)) ?? []
     }
+}
+
+/// 单个 API 账户的余额条目（字段同 balance_providers.py 的 BalanceEntry）。
+/// 金额在 JSON 里是字符串，按原文保存、不做浮点转换（同终端与 ps1:290-293）
+struct BalanceEntry: Decodable, Equatable {
+    var name: String
+    var ok: Bool
+    /// balance 是真查询，placeholder 是旧数据里的占位
+    var kind: String
+    var currency: String
+    var total: String
+    var granted: String
+    var toppedUp: String
+    /// 失败时的原因；成功时为空串
+    var error: String
+
+    private enum CodingKeys: String, CodingKey {
+        case name, ok, kind, currency, total, granted, error
+        case toppedUp = "topped_up"
+    }
+
+    /// 宽松解码：文案与金额缺失、为 null 或类型不符都回空串。
+    /// 金额只认字符串——契约里就是字符串，转成数字再转回来会丢原文
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = looseString(c, .name)
+        ok = looseBool(c, .ok)
+        kind = looseString(c, .kind)
+        currency = looseString(c, .currency)
+        total = looseString(c, .total)
+        granted = looseString(c, .granted)
+        toppedUp = looseString(c, .toppedUp)
+        error = looseString(c, .error)
+    }
+
+    init(name: String, ok: Bool, kind: String = "balance", currency: String = "", total: String = "",
+         granted: String = "", toppedUp: String = "", error: String = "") {
+        self.name = name
+        self.ok = ok
+        self.kind = kind
+        self.currency = currency
+        self.total = total
+        self.granted = granted
+        self.toppedUp = toppedUp
+        self.error = error
+    }
+
+    /// 占位条目：查询失败且种类是 placeholder。它不是真失败，不占 chip（ps1:328、437）。
+    /// 种类不分大小写：ps1 的 -eq 不分大小写
+    var isPlaceholder: Bool { !ok && kind.lowercased() == "placeholder" }
 }
 
 /// 订阅解码的隔离壳：解码失败时降级为失败订阅，名称尽量保留
@@ -307,12 +363,92 @@ func chipInfo(_ profile: ProfileResult) -> ChipInfo {
                     tooltip: "\(short)（\(profile.level)）无小时窗口维度")
 }
 
-/// 标题行整体悬停：首行更新时间与成功数，其后每个订阅一行（ps1:332-366）
+/// 标题行整体悬停：首行更新时间与订阅成功数（不含余额），其后每个订阅一行，最后是每个余额 chip 一行（ps1:332-366、454-457）
 func statusTooltip(_ payload: UsagePayload) -> String {
     let okCount = payload.results.filter(\.ok).count
     var lines = ["更新于 \(payload.queriedAt) · \(okCount)/\(payload.results.count)"]
     lines += payload.results.map { chipInfo($0).tooltip }
+    lines += payload.balances.compactMap { balanceChipInfo($0)?.tooltip }
     return lines.joined(separator: "\n")
+}
+
+// MARK: - 余额的派生规则（逐条对齐 ps1:281-293、433-460）
+
+/// 正文色（ps1:96）
+let HEX_TEXT = "#CDD6F4"
+/// 标题与档位的蓝（ps1:97）；余额卡片的强调色固定用它（ps1:301）
+let HEX_ACCENT = "#89B4FA"
+
+/// 币种代码 → 展示符号，未收录的用代码本身。不分大小写，同 ps1:281-288 的 switch
+func currencySymbol(_ code: String) -> String {
+    switch code.uppercased() {
+    case "CNY": return "¥"
+    case "USD": return "$"
+    default: return code
+    }
+}
+
+/// 余额条目的值展示："¥168.92（充值 168.92 · 赠送 0.00）"。金额按 JSON 原文，不做浮点转换（ps1:290-293）
+func balanceValueText(_ balance: BalanceEntry) -> String {
+    "\(currencySymbol(balance.currency))\(balance.total)（充值 \(balance.toppedUp) · 赠送 \(balance.granted)）"
+}
+
+/// 余额 chip 下行的金额："¥168.92"，两位小数。总额缺失或不是数字按 0（ps1:446-449）；
+/// 先去掉首尾空白，是为了容忍脚本输出里多出来的空白
+func balanceAmountText(_ balance: BalanceEntry) -> String {
+    let parsed = Double(balance.total.trimmingCharacters(in: .whitespaces)) ?? 0
+    let amount = parsed.isFinite ? parsed : 0
+    return currencySymbol(balance.currency) + String(format: "%.2f", amount)
+}
+
+/// 单个余额条目的 chip 内容与悬停文案（ps1:433-461）
+func balanceChipInfo(_ balance: BalanceEntry) -> ChipInfo? {
+    // 占位条目不是真失败，不占 chip（ps1:437）
+    if balance.isPlaceholder { return nil }
+    // 上行取前两个字符，防止 chip 过宽；按字符而不是码元截取，免得把一个字拆成半个（ps1:444）
+    let short = String(balance.name.prefix(2))
+    // 身份色按服务商全名取，完整名进悬停文案（ps1:439）
+    let accent = accentHex(balance.name)
+    guard balance.ok else {
+        return ChipInfo(short: short, accentHex: accent, valueText: "✗", valueHex: HEX_RED,
+                        tooltip: balance.name + " 余额查询失败: " + balance.error)
+    }
+    return ChipInfo(short: short, accentHex: accent, valueText: balanceAmountText(balance), valueHex: HEX_TEXT,
+                    tooltip: balance.name + " 余额 " + balanceValueText(balance))
+}
+
+extension UsagePayload {
+    /// 标题行的全部 chip：订阅在前，余额在后（同 ps1:435 起两个循环的先后）
+    var chips: [ChipInfo] {
+        results.map { chipInfo($0) } + balances.compactMap { balanceChipInfo($0) }
+    }
+}
+
+/// 文字的色调：模型层只说"是哪一类"，界面层据此选颜色
+enum TextTone: Equatable {
+    /// 正文色
+    case text
+    /// 暗色（次要信息）
+    case dim
+    /// 红字（出错）
+    case red
+}
+
+/// "API 余额"卡片里的一行
+struct BalanceLine: Equatable {
+    var text: String
+    var tone: TextTone
+}
+
+/// "API 余额"卡片的各行，顺序同 JSON：成功是正文色加余额值文案，占位是暗色，其余失败是红字（ps1:323-335）
+func balanceLines(_ balances: [BalanceEntry]) -> [BalanceLine] {
+    balances.map { balance in
+        if balance.ok {
+            return BalanceLine(text: balance.name + "  " + balanceValueText(balance), tone: .text)
+        }
+        let tone: TextTone = balance.isPlaceholder ? .dim : .red
+        return BalanceLine(text: balance.name + "  " + balance.error, tone: tone)
+    }
 }
 
 // MARK: - 失败文案与展示状态机（设计稿 §6、§7.1）
@@ -389,8 +525,8 @@ extension DisplayState {
     var chips: [ChipInfo]? {
         switch self {
         case .starting, .querying: return nil
-        case .failure(_, let snapshot): return snapshot?.results.map { chipInfo($0) }
-        case .ready(let payload, _): return payload.results.map { chipInfo($0) }
+        case .failure(_, let snapshot): return snapshot?.chips
+        case .ready(let payload, _): return payload.chips
         }
     }
 

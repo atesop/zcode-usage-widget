@@ -35,6 +35,7 @@ struct TestRunner {
         testDecodeLenientPct()
         testDecodeMissingOptionals()
         testDecodeProfileFailureIsolated()
+        testDecodeBalances()
         testTailLineAndHeadSnippet()
         // ---- 派生规则 ----
         testShortLabel()
@@ -45,6 +46,10 @@ struct TestRunner {
         testWindowRow()
         testChipInfo()
         testStatusTooltip()
+        testBalanceTexts()
+        testBalanceChipInfo()
+        testBalanceChipsInTitleRow()
+        testBalanceLines()
         // ---- 失败文案与展示状态机 ----
         testFailureText()
         testLoadInitialState()
@@ -60,6 +65,7 @@ struct TestRunner {
         testStateCorruption()
         testCacheOverwriteRule()
         testCacheSaveLoad()
+        testCacheWithBalances()
         testLocateQueryScript()
         // ---- 几何、日志、环境 ----
         testFrameKeepingTopLeft()
@@ -240,6 +246,81 @@ struct TestRunner {
         expect("后一个订阅的数据完整", p.results[2].rows[0].pct, 8)
     }
 
+    // MARK: - 余额条目（对齐 ps1:295-342、433-460；字段同 balance_providers.py 的 BalanceEntry）
+
+    /// 带 balances 的查询结果：一个订阅，balances 原样嵌进去
+    static func jsonWithBalances(_ balances: String) -> String {
+        """
+        {"queried_at":"t","pattern":"glm-flash","results":[
+          {"name":"01-a","ok":true,"level":"max","rows":[{"name":"5 小时窗口","pct":5,"extra":"剩 95%","reset":"2026-12-10 08:00"}],"error":""}
+        ],"balances":\(balances)}
+        """
+    }
+
+    /// 三个余额条目：成功、真实请求失败、旧数据里的占位。形态同真实输出：金额是字符串，失败条目的金额字段为 null
+    static let balancesJSON = """
+    [
+      {"name":"deepseek","ok":true,"kind":"balance","currency":"CNY","total":"168.92","granted":"0.00","topped_up":"168.92","error":""},
+      {"name":"aicodewith","ok":false,"kind":"balance","currency":null,"total":null,"granted":null,"topped_up":null,"error":"余额查询失败：HTTP 429"},
+      {"name":"legacy","ok":false,"kind":"placeholder","currency":null,"total":null,"granted":null,"topped_up":null,"error":"余额需网页查询（sk- token 无余额接口）"}
+    ]
+    """
+
+    /// balances 的解码：抓"增量字段缺失或损坏时拖垮订阅数据""金额被转成数字丢了原文""占位条目被当成失败"
+    static func testDecodeBalances() {
+        // 没有 balances 字段（旧 JSON）：当没有，订阅数据照常
+        let legacy = decode(sampleJSON)
+        expect("旧 JSON 没有 balances 字段：当没有", legacy.balances.count, 0)
+        expect("旧 JSON 的订阅数据照常", legacy.results.count, 2)
+
+        let payload = decode(jsonWithBalances(balancesJSON))
+        expect("余额条目数量", payload.balances.count, 3)
+        // 取下标前判长度：条数不对时报断言失败而不是让进程越界崩溃
+        guard payload.balances.count == 3 else { return }
+        let good = payload.balances[0]
+        expect("服务商名", good.name, "deepseek")
+        expect("topped_up 映射", good.toppedUp, "168.92")
+        expect("总额按原文", good.total, "168.92")
+        expect("赠送额按原文", good.granted, "0.00")
+        expect("币种", good.currency, "CNY")
+        expect("种类", good.kind, "balance")
+        expect("成功条目", good.ok, true)
+        expect("成功条目没有原因", good.error, "")
+        expect("成功条目不是占位", good.isPlaceholder, false)
+        let failed = payload.balances[1]
+        expect("失败条目", failed.ok, false)
+        expect("失败条目金额为 null 回空串", failed.total, "")
+        expect("失败条目的原因", failed.error, "余额查询失败：HTTP 429")
+        expect("真实请求失败不是占位", failed.isPlaceholder, false)
+        expect("旧数据里的占位条目", payload.balances[2].isPlaceholder, true)
+
+        // 字段缺失、为 null、类型不符：回空串与假，不让解码失败
+        let sparse = decode(jsonWithBalances(#"[{"name":"x"},{"name":null,"ok":1,"kind":2,"total":12.5}]"#))
+        expect("缺字段的条目也能解码", sparse.balances.count, 2)
+        guard sparse.balances.count == 2 else { return }
+        expect("缺失的 ok 按失败", sparse.balances[0].ok, false)
+        expect("为 null 的名称回空串", sparse.balances[1].name, "")
+        expect("ok 是非零数字也算成功", sparse.balances[1].ok, true)
+        expect("类型不符的文案回空串", sparse.balances[1].kind, "")
+        expect("金额不是字符串回空串（契约里金额是字符串）", sparse.balances[1].total, "")
+
+        // balances 为 null、空数组、不是数组：都当没有，订阅数据不受影响
+        expect("balances 为 null", decode(jsonWithBalances("null")).balances.count, 0)
+        expect("balances 是空数组", decode(jsonWithBalances("[]")).balances.count, 0)
+        let notArray = decode(jsonWithBalances(#""oops""#))
+        expect("balances 不是数组：当没有", notArray.balances.count, 0)
+        expect("balances 不是数组：订阅数据照常", notArray.results.count, 1)
+        // 数组里混进不是对象的元素：整组当没有（取舍见变更内 design.md"balances 解码"一行：契约里不会出现，
+        // 不像 results 那样逐条隔离）。这条断言把这个选择钉住，要改成逐条隔离时要有意识地改这里
+        let mixed = decode(jsonWithBalances(#"[{"name":"deepseek","ok":true,"total":"1"}, null]"#))
+        expect("数组里有不是对象的元素：整组当没有", mixed.balances.count, 0)
+        expect("数组里有不是对象的元素：订阅数据照常", mixed.results.count, 1)
+
+        // 种类不分大小写：ps1 的 -eq 不分大小写（ps1:328、437）
+        let mixedCase = decode(jsonWithBalances(#"[{"name":"legacy","ok":false,"kind":"Placeholder","error":"x"}]"#))
+        expect("kind 不分大小写也算占位", mixedCase.balances.first?.isPlaceholder ?? false, true)
+    }
+
     /// stderr 末行与输出开头的截取：抓"取到首行而非末行""超长不截断"
     static func testTailLineAndHeadSnippet() {
         expect("末行取最后一非空行", tailLine("a\nb\n\n"), "b")
@@ -348,6 +429,116 @@ struct TestRunner {
         expect("首行：更新时间与成功数", line(0), "更新于 2026-11-28 00:30:32 · 1/2")
         expect("第二行：成功订阅", line(1), "01-w 5 小时窗口 已用 11% · 剩 89% · 重置 11-28 01:15")
         expect("第三行：失败订阅", line(2), "02-z 查询失败: HTTP 401：token 无效")
+    }
+
+    // MARK: - 余额的派生规则（对齐 ps1:281-293、433-460）
+
+    /// 余额的三段文案：抓"币种符号漏了未收录的币种""卡片里把金额格式化成两位小数、丢了原文""chip 的金额不是两位小数"
+    static func testBalanceTexts() {
+        expect("人民币", currencySymbol("CNY"), "¥")
+        expect("美元", currencySymbol("USD"), "$")
+        expect("小写也认（ps1 的 switch 不分大小写）", currencySymbol("cny"), "¥")
+        expect("未收录的币种用代码本身", currencySymbol("EUR"), "EUR")
+        expect("币种为空", currencySymbol(""), "")
+
+        let good = BalanceEntry(name: "deepseek", ok: true, currency: "CNY", total: "168.92",
+                                granted: "0.00", toppedUp: "168.92")
+        expect("余额值文案按原文", balanceValueText(good), "¥168.92（充值 168.92 · 赠送 0.00）")
+        expect("chip 金额两位小数", balanceAmountText(good), "¥168.92")
+        let uneven = BalanceEntry(name: "aicodewith", ok: true, currency: "CNY", total: "171.9",
+                                  granted: "0", toppedUp: "171.90")
+        expect("余额值文案不补零", balanceValueText(uneven), "¥171.9（充值 171.90 · 赠送 0）")
+        expect("chip 金额补足两位", balanceAmountText(uneven), "¥171.90")
+        expect("美元 chip 金额舍到两位", balanceAmountText(BalanceEntry(name: "x", ok: true, currency: "USD", total: "12.346")), "$12.35")
+        expect("负数金额", balanceAmountText(BalanceEntry(name: "x", ok: true, currency: "CNY", total: "-5.5")), "¥-5.50")
+        expect("总额带空白", balanceAmountText(BalanceEntry(name: "x", ok: true, currency: "CNY", total: " 12 ")), "¥12.00")
+        expect("总额为空按 0", balanceAmountText(BalanceEntry(name: "x", ok: true, currency: "CNY", total: "")), "¥0.00")
+        expect("总额不是数字按 0", balanceAmountText(BalanceEntry(name: "x", ok: true, currency: "CNY", total: "abc")), "¥0.00")
+        expect("总额是 nan 按 0", balanceAmountText(BalanceEntry(name: "x", ok: true, currency: "CNY", total: "nan")), "¥0.00")
+        expect("总额是无穷按 0", balanceAmountText(BalanceEntry(name: "x", ok: true, currency: "CNY", total: "inf")), "¥0.00")
+        expect("正文色（ps1:96）", HEX_TEXT, "#CDD6F4")
+        expect("标题色，余额卡片的强调色固定用它（ps1:97、301）", HEX_ACCENT, "#89B4FA")
+    }
+
+    /// 余额 chip 的内容：抓"占位条目也占了 chip""上行没有截成两个字符""身份色按截短后的名字取、与订阅 chip 的算法不一致""失败的下行不是红叉"
+    static func testBalanceChipInfo() {
+        let balances = decode(jsonWithBalances(balancesJSON)).balances
+        guard balances.count == 3 else {
+            expectTrue("余额样例应解出三个条目", false)
+            return
+        }
+        guard let good = balanceChipInfo(balances[0]) else {
+            expectTrue("成功条目应有 chip", false)
+            return
+        }
+        expect("成功条目的上行取前两个字符", good.short, "de")
+        // 期望值由 Python 按 ps1:107-112 的算法独立复算
+        expect("deepseek 的身份色", good.accentHex, "#CBA6F7")
+        expect("身份色按服务商全名取，算法同订阅 chip", good.accentHex, accentHex("deepseek"))
+        expect("成功条目的下行是金额", good.valueText, "¥168.92")
+        expect("成功条目的下行是正文色", good.valueHex, HEX_TEXT)
+        expect("成功条目的悬停文案", good.tooltip, "deepseek 余额 ¥168.92（充值 168.92 · 赠送 0.00）")
+
+        guard let failed = balanceChipInfo(balances[1]) else {
+            expectTrue("真实请求失败的条目应有 chip", false)
+            return
+        }
+        expect("失败条目的上行", failed.short, "ai")
+        expect("aicodewith 的身份色", failed.accentHex, "#A6E3A1")
+        expect("失败条目的下行是红叉", failed.valueText, "✗")
+        expect("失败条目的下行是红色", failed.valueHex, HEX_RED)
+        expect("失败条目的悬停带原因（同 ps1:455 的原文）", failed.tooltip, "aicodewith 余额查询失败: 余额查询失败：HTTP 429")
+
+        expect("占位条目不出 chip", balanceChipInfo(balances[2]) == nil, true)
+        expect("名称不足两个字符时上行是整个名称",
+               balanceChipInfo(BalanceEntry(name: "d", ok: true, currency: "USD", total: "3"))?.short, "d" as String?)
+        expect("名称为空时上行为空", balanceChipInfo(BalanceEntry(name: "", ok: false))?.short, "" as String?)
+        expect("成功条目不因 kind 被当成占位（ps1:437 两个条件都要满足）",
+               balanceChipInfo(BalanceEntry(name: "x", ok: true, kind: "placeholder")) != nil, true)
+        // ps1 的 -eq 不分大小写；数据脚本只产生小写，这里守住两端的语义一致
+        expect("kind 不分大小写：占位条目不出 chip",
+               balanceChipInfo(BalanceEntry(name: "x", ok: false, kind: "Placeholder", error: "x")) == nil, true)
+    }
+
+    /// 标题行里的余额 chip：抓"余额 chip 排在订阅前面""占位条目混进了悬停文案""首行的成功数把余额算进去""失败态的快照里丢了余额 chip"
+    static func testBalanceChipsInTitleRow() {
+        let payload = decode(jsonWithBalances(balancesJSON))
+        let chips = payload.chips
+        expect("订阅 chip 在前、余额 chip 在后", chips.map(\.short), ["01-a", "de", "ai"])
+
+        let tooltip = statusTooltip(payload)
+        expect("整体悬停：订阅各行之后追加余额行", tooltip,
+               "更新于 t · 1/1\n01-a 5 小时窗口 已用 5% · 剩 95% · 重置 12-10 08:00\n"
+               + "deepseek 余额 ¥168.92（充值 168.92 · 赠送 0.00）\naicodewith 余额查询失败: 余额查询失败：HTTP 429")
+        expect("整体悬停共四行（占位条目不占行）", tooltip.components(separatedBy: "\n").count, 4)
+
+        expect("就绪态的 chip 含余额", DisplayState.ready(payload: payload, stale: false).chips, chips as [ChipInfo]?)
+        let stale = DisplayState.failure(text: "查询失败: 查询超时", snapshot: payload)
+        expect("带快照的失败态：chip 含余额", stale.chips, chips as [ChipInfo]?)
+        let staleLines = stale.titleTooltip.components(separatedBy: "\n")
+        expect("缓存态悬停首行是失败原因", staleLines.first, "查询失败: 查询超时" as String?)
+        expect("缓存态悬停含余额行", Array(staleLines.suffix(2)),
+               ["deepseek 余额 ¥168.92（充值 168.92 · 赠送 0.00）", "aicodewith 余额查询失败: 余额查询失败：HTTP 429"])
+        expect("查询中不显示 chip", DisplayState.querying(previous: payload).chips == nil, true)
+
+        expect("旧 JSON 的 chip 只有订阅", sample.chips.map(\.short), ["01-w", "02-z"])
+    }
+
+    /// "API 余额"卡片的各行：抓"占位条目画成了红字""失败条目没用红字""成功条目的金额被改写成两位小数"
+    static func testBalanceLines() {
+        let lines = balanceLines(decode(jsonWithBalances(balancesJSON)).balances)
+        expect("三个条目三行（占位条目在卡片里占一行，ps1:323-335）", lines.count, 3)
+        guard lines.count == 3 else { return }
+        expect("成功条目：正文色，名称后两个空格，金额按原文", lines[0],
+               BalanceLine(text: "deepseek  ¥168.92（充值 168.92 · 赠送 0.00）", tone: .text))
+        expect("失败条目：红字显示原因", lines[1],
+               BalanceLine(text: "aicodewith  余额查询失败：HTTP 429", tone: .red))
+        expect("占位条目：暗色显示原因", lines[2],
+               BalanceLine(text: "legacy  余额需网页查询（sk- token 无余额接口）", tone: .dim))
+        expect("kind 不分大小写：占位条目仍是暗色",
+               balanceLines([BalanceEntry(name: "legacy", ok: false, kind: "Placeholder", error: "x")]),
+               [BalanceLine(text: "legacy  x", tone: .dim)])
+        expect("没有条目就没有行", balanceLines([]).count, 0)
     }
 
     // MARK: - 测试工具
@@ -534,6 +725,29 @@ struct TestRunner {
         expect("写入后读回", loadCache(at: url), sample)
         try! "{ 坏数据".write(to: url, atomically: true, encoding: .utf8)
         expect("损坏的缓存当不存在", loadCache(at: url), nil)
+    }
+
+    /// 带余额的缓存：抓"存取之后余额丢了""订阅全挂、余额正常时把好缓存冲掉"
+    static func testCacheWithBalances() {
+        let url = tempDir().appendingPathComponent("last.json")
+        try! saveCache(raw: jsonWithBalances(balancesJSON), at: url)
+        let payload = decode(jsonWithBalances(balancesJSON))
+        expect("带 balances 的缓存存取不丢", loadCache(at: url), payload)
+        expect("读回的缓存里有三个余额条目", loadCache(at: url)?.balances.count, 3)
+        expect("订阅成功、余额失败的查询可以覆盖缓存", shouldOverwriteCache(payload), true)
+
+        // 订阅全部失败、余额成功：覆盖条件只看订阅（设计稿 §5.5：shouldOverwriteCache 不变）
+        let balancesOnlyJSON = """
+        {"queried_at":"t","pattern":"glm-flash","results":[
+          {"name":"01-a","ok":false,"level":"","rows":[],"error":"HTTP 500"}
+        ],"balances":[{"name":"deepseek","ok":true,"kind":"balance","currency":"CNY","total":"1","granted":"0","topped_up":"1","error":""}]}
+        """
+        let balancesOnly = decode(balancesOnlyJSON)
+        guard balancesOnly.balances.first?.ok == true, !balancesOnly.results[0].ok else {
+            expectTrue("样例应是一个成功的余额条目加一个失败的订阅", false)
+            return
+        }
+        expectTrue("订阅全挂、余额成功时不覆盖缓存", !shouldOverwriteCache(balancesOnly))
     }
 
     /// 查询脚本定位：从 .app 所在目录向上找。抓"找错了层""层数没上限"
