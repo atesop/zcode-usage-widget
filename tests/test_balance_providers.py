@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 import urllib.error
 
@@ -18,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 
 from balance_providers import (  # noqa: E402
     group_balance_targets,
+    parse_aicodewith_balance,
     parse_deepseek_balance,
     provider_for_base_url,
     query_aicodewith,
@@ -35,6 +37,17 @@ DEEPSEEK_OK_RESPONSE = {
         "granted_balance": "0.00",
         "topped_up_balance": "168.92",
     }],
+}
+
+# aicodewith 平台查询接口的真实响应形态（2026-12-09 只读探测实测，
+# 文档 https://docs.aicodewith.ai/zh/docs/developer-platform-auth）
+ACW_OK_RESPONSE = {
+    "data": {
+        "balance": "171.9014",
+        "bonus_balance": "0.0000",
+        "available_balance": "171.9014",
+        "currency": "CNY",
+    },
 }
 
 
@@ -165,17 +178,85 @@ class TestQueryDeepseek(unittest.TestCase):
         self.assertIn("余额查询失败", entry["error"])
 
 
-class TestQueryAicodewith(unittest.TestCase):
-    """aicodewith 占位：不发请求、固定文案、不泄漏 token"""
+class TestParseAicodewithBalance(unittest.TestCase):
+    """aicodewith 响应解析：真实结构、充值推导与畸形防御"""
 
-    def test_placeholder(self):
-        entry = query_aicodewith("sk-acw-token")
-        self.assertFalse(entry["ok"])
-        self.assertEqual(entry["kind"], "placeholder")
+    def test_parse_ok(self):
+        parsed = parse_aicodewith_balance(ACW_OK_RESPONSE)
+        self.assertTrue(parsed["ok"])
+        self.assertEqual(parsed["currency"], "CNY")
+        self.assertEqual(parsed["total"], "171.9014")
+        self.assertEqual(parsed["granted"], "0.0000")
+        self.assertEqual(parsed["topped_up"], "171.9014")
+
+    def test_parse_topped_up_derived(self):
+        """充值额 = balance - bonus_balance（十进制推导）"""
+        data = {"data": {"balance": "100.50", "bonus_balance": "20.00", "currency": "USD"}}
+        parsed = parse_aicodewith_balance(data)
+        self.assertTrue(parsed["ok"])
+        self.assertEqual(parsed["granted"], "20.00")
+        self.assertEqual(parsed["topped_up"], "80.50")
+
+    def test_parse_bonus_optional(self):
+        """bonus_balance 缺失时按 0 处理"""
+        data = {"data": {"balance": "55.10", "currency": "CNY"}}
+        parsed = parse_aicodewith_balance(data)
+        self.assertTrue(parsed["ok"])
+        self.assertEqual(parsed["granted"], "0")
+        self.assertEqual(parsed["topped_up"], "55.10")
+
+    def test_parse_negative_topped_up_clamped(self):
+        """赠送大于总额时充值额兜 0（接口语义异常的防御）"""
+        data = {"data": {"balance": "10.00", "bonus_balance": "30.00", "currency": "CNY"}}
+        parsed = parse_aicodewith_balance(data)
+        self.assertTrue(parsed["ok"])
+        self.assertEqual(parsed["topped_up"], "0")
+
+    def test_parse_malformed(self):
+        cases = [
+            {},
+            {"data": "str"},
+            {"data": {}},
+            {"data": {"balance": "1.00"}},
+            {"data": {"currency": "CNY"}},
+            {"data": {"balance": "abc", "currency": "CNY"}},
+            {"data": {"balance": "1.00", "currency": "CNY", "bonus_balance": "xyz"}},
+        ]
+        for bad in cases:
+            parsed = parse_aicodewith_balance(bad)
+            self.assertFalse(parsed["ok"], "畸形响应 {} 不应解析成功".format(bad))
+            self.assertTrue(parsed["reason"])
+
+
+class TestQueryAicodewith(unittest.TestCase):
+    """query_aicodewith：注入假 fetch 走主站查询接口，不发真实网络请求"""
+
+    def test_query_ok(self):
+        entry = query_aicodewith("sk-acw-t", fetch=lambda url, token: ACW_OK_RESPONSE)
+        self.assertTrue(entry["ok"])
+        self.assertEqual(entry["kind"], "balance")
         self.assertEqual(entry["name"], "aicodewith")
-        self.assertEqual(entry["error"], "余额需网页查询（sk- token 无余额接口）")
-        self.assertIsNone(entry["total"])
-        self.assertNotIn("sk-acw-token", json.dumps(entry, ensure_ascii=False))
+        self.assertEqual(entry["error"], "")
+        self.assertEqual(entry["total"], "171.9014")
+        self.assertNotIn("sk-acw-t", json.dumps(entry, ensure_ascii=False))
+
+    def test_query_http_error(self):
+        def fake(url, token):
+            raise urllib.error.HTTPError(url, 401, "Unauthorized", None, io.BytesIO(b'{}'))
+
+        entry = query_aicodewith("sk-acw-t", fetch=fake)
+        self.assertFalse(entry["ok"])
+        self.assertEqual(entry["kind"], "balance")
+        self.assertTrue(entry["error"].startswith("余额查询失败"))
+        self.assertNotIn("sk-acw-t", entry["error"])
+
+    def test_query_network_error(self):
+        def fake(url, token):
+            raise urllib.error.URLError("connection refused")
+
+        entry = query_aicodewith("sk-acw-t", fetch=fake)
+        self.assertFalse(entry["ok"])
+        self.assertIn("余额查询失败", entry["error"])
 
 
 class TestQueryBalances(unittest.TestCase):
@@ -191,25 +272,106 @@ class TestQueryBalances(unittest.TestCase):
         ]
 
     def test_orchestration_ok(self):
-        entries = query_balances(
-            self.paths,
-            deepseek_fetch=lambda url, token: DEEPSEEK_OK_RESPONSE,
-        )
+        """两条 provider 均真实查询且命中各自端点"""
+        responses = {
+            "https://api.deepseek.com/user/balance": DEEPSEEK_OK_RESPONSE,
+            "https://aicodewith.ai/api/v1/balance": ACW_OK_RESPONSE,
+        }
+        entries = query_balances(self.paths, fetch=lambda url, token: responses[url],
+                                 cache_path=None)
         by_name = {e["name"]: e for e in entries}
         self.assertTrue(by_name["deepseek"]["ok"])
         self.assertEqual(by_name["deepseek"]["currency"], "CNY")
-        self.assertEqual(by_name["aicodewith"]["kind"], "placeholder")
+        self.assertTrue(by_name["aicodewith"]["ok"])
+        self.assertEqual(by_name["aicodewith"]["currency"], "CNY")
 
     def test_failure_isolated(self):
         def boom(url, token):
             raise urllib.error.URLError("connection refused")
 
-        entries = query_balances(self.paths, deepseek_fetch=boom)
+        entries = query_balances(self.paths, fetch=boom, cache_path=None)
         by_name = {e["name"]: e for e in entries}
         self.assertFalse(by_name["deepseek"]["ok"])
         self.assertTrue(by_name["deepseek"]["error"].startswith("余额查询失败"))
-        # deepseek 失败不影响 aicodewith 占位条目
-        self.assertEqual(by_name["aicodewith"]["kind"], "placeholder")
+        # deepseek 失败不影响 aicodewith 条目
+        self.assertFalse(by_name["aicodewith"]["ok"])
+        self.assertTrue(by_name["aicodewith"]["error"].startswith("余额查询失败"))
+
+
+class TestQueryBalancesCache(unittest.TestCase):
+    """余额查询降频缓存：TTL 复用 / 失败冷却 / 过期重查 / 损坏缓存容忍
+
+    背景：aicodewith 平台接口限流 x-ratelimit-limit=1（约 15 分钟窗口），
+    widget 60 秒轮询必须由本地缓存挡住，否则持续 429。
+    """
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.cache_path = os.path.join(self.tmpdir, "balance-cache.json")
+        self.paths = [
+            write_profile(self.tmpdir, "05-aicodewith-gpt.json",
+                          "https://api.aicodewith.ai", "sk-acw-token"),
+        ]
+        self.calls = []
+
+        def counting_fetch(url, token):
+            self.calls.append(url)
+            return ACW_OK_RESPONSE
+
+        self.counting_fetch = counting_fetch
+
+    def test_cache_hit_within_ttl(self):
+        """TTL 内第二轮查询复用缓存，不发真实请求"""
+        query_balances(self.paths, fetch=self.counting_fetch, cache_path=self.cache_path)
+        self.assertEqual(len(self.calls), 1)
+        entries = query_balances(self.paths, fetch=self.counting_fetch, cache_path=self.cache_path)
+        self.assertEqual(len(self.calls), 1, "TTL 内不应再次发请求")
+        self.assertTrue(entries[0]["ok"])
+        self.assertEqual(entries[0]["total"], "171.9014")
+
+    def test_cache_disabled(self):
+        """cache_path=None 禁用缓存：每轮都真实请求"""
+        query_balances(self.paths, fetch=self.counting_fetch, cache_path=None)
+        query_balances(self.paths, fetch=self.counting_fetch, cache_path=None)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_cache_expired_refetch(self):
+        """缓存过期（fetched_at 超过 TTL）后重新真实请求"""
+        query_balances(self.paths, fetch=self.counting_fetch, cache_path=self.cache_path)
+        stale = json.load(open(self.cache_path, encoding="utf-8"))
+        for item in stale.values():
+            item["fetched_at"] = time.time() - 3600  # 远超 TTL
+        with open(self.cache_path, "w", encoding="utf-8") as fh:
+            json.dump(stale, fh)
+        query_balances(self.paths, fetch=self.counting_fetch, cache_path=self.cache_path)
+        self.assertEqual(len(self.calls), 2, "过期缓存应触发重新请求")
+
+    def test_fail_cooldown_suppresses_retry(self):
+        """失败条目进冷却期：冷却内复用失败条目，不重试（防轮询持续撞击限流）"""
+        def boom(url, token):
+            self.calls.append(url)
+            raise urllib.error.HTTPError(url, 429, "Too Many Requests", None, io.BytesIO(b'{}'))
+
+        first = query_balances(self.paths, fetch=boom, cache_path=self.cache_path)
+        self.assertFalse(first[0]["ok"])
+        second = query_balances(self.paths, fetch=boom, cache_path=self.cache_path)
+        self.assertEqual(len(self.calls), 1, "冷却期内不应重试真实请求")
+        self.assertFalse(second[0]["ok"])
+        self.assertIn("429", second[0]["error"])
+
+    def test_corrupt_cache_ignored(self):
+        """缓存文件损坏（非法 JSON）时忽略并正常查询"""
+        with open(self.cache_path, "w", encoding="utf-8") as fh:
+            fh.write("{not-json")
+        entries = query_balances(self.paths, fetch=self.counting_fetch, cache_path=self.cache_path)
+        self.assertTrue(entries[0]["ok"])
+        self.assertEqual(len(self.calls), 1)
+
+    def test_cache_file_permissions(self):
+        """缓存文件权限 600（余额数据不世界可读）"""
+        query_balances(self.paths, fetch=self.counting_fetch, cache_path=self.cache_path)
+        mode = os.stat(self.cache_path).st_mode & 0o777
+        self.assertEqual(mode, 0o600, "缓存文件应为 600 权限，实际 {}".format(oct(mode)))
 
 
 if __name__ == "__main__":

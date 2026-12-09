@@ -367,8 +367,8 @@ def main() -> int:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         print(render(results, args.pattern, balances), end="")
-    # 退出码：GLM 查询或余额真实请求失败计 1；占位条目不计
-    balance_fail = any((not b["ok"]) and b["kind"] != "placeholder" for b in balances)
+    # 退出码：GLM 查询或余额请求失败计 1（余额均为真实请求，不再有占位条目）
+    balance_fail = any(not b["ok"] for b in balances)
     return 0 if (all(r["ok"] for r in results) and not balance_fail) else 1
 
 

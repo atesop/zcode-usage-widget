@@ -64,9 +64,10 @@ class TestRenderBalances(unittest.TestCase):
     """余额分区渲染：标题、三类条目、空列表不出分区"""
 
     ENTRIES = [
-        {"name": "aicodewith", "ok": False, "kind": "placeholder",
+        # 失败条目：render 不区分 kind，按 error 文案展示（此处用真实请求失败文案）
+        {"name": "aicodewith", "ok": False, "kind": "balance",
          "currency": None, "total": None, "granted": None, "topped_up": None,
-         "error": "余额需网页查询（sk- token 无余额接口）"},
+         "error": "余额查询失败：HTTP 401"},
         {"name": "deepseek", "ok": True, "kind": "balance",
          "currency": "CNY", "total": "168.92", "granted": "0.00", "topped_up": "168.92",
          "error": ""},
@@ -77,7 +78,7 @@ class TestRenderBalances(unittest.TestCase):
         text = "\n".join(lines)
         self.assertIn("API 余额", text)
         self.assertIn("¥168.92（充值 168.92 · 赠送 0.00）", text)
-        self.assertIn("余额需网页查询（sk- token 无余额接口）", text)
+        self.assertIn("余额查询失败：HTTP 401", text)
 
     def test_failed_entry_shows_error(self):
         failed = dict(self.ENTRIES[1], ok=False, error="余额查询失败：请求超时")

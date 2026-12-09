@@ -9,14 +9,14 @@
 支持多 Profile 一键并发总览，并附带一个 Windows 桌面悬浮小组件。
 
 自 v1.1 起，总览尾部追加**"API 余额"分区**：按量计费的 API 服务余额一并展示
-（当前支持 DeepSeek 实查；aicodewith 网关无余额接口，展示占位提示）。
+（DeepSeek 与 aicodewith 均为实查；aicodewith 走主站平台查询接口）。
 
 ## 目录结构
 
 ```
 ├── glm_usage_query.py    # 单 Key 用量查询（纯文本 / Markdown 输出）
 ├── glm_usage_all.py      # 多 Profile 用量一键总览（终端排版 / JSON 输出）
-├── balance_providers.py  # API 余额服务商适配层（识别 / 去重 / 查询 / 占位）
+├── balance_providers.py  # API 余额服务商适配层（识别 / 去重 / 查询）
 ├── tests/                # 单元测试（python3 -m unittest discover tests）
 └── windows/
     ├── glmu_widget.ps1   # Windows 悬浮小组件（WPF，置顶可拖动，可停靠屏幕角落）
@@ -55,7 +55,6 @@ python3 glm_usage_all.py --json        # JSON 输出（供程序调用，如 Win
 - 存在已用 ≥80% 的维度时，末尾输出"接近限额"汇总提醒
 - 非终端或设置 `NO_COLOR` 时自动关闭颜色
 - 退出码：GLM 查询与余额查询全部成功为 0，任一失败为 1
-  （余额占位条目——如 aicodewith——不计入失败）
 
 ### API 余额分区
 
@@ -63,7 +62,7 @@ python3 glm_usage_all.py --json        # JSON 输出（供程序调用，如 Win
 
 ```
 API 余额
-◆ aicodewith 余额需网页查询（sk- token 无余额接口）
+◆ aicodewith ¥171.90（充值 171.90 · 赠送 0.00）
 ◆ deepseek   ¥168.92（充值 168.92 · 赠送 0.00）
 ```
 
@@ -72,10 +71,17 @@ API 余额
 - **账户去重**：同服务商 + 同 token（sha256 指纹）只查询并展示一次（账户级余额）
 - **DeepSeek**：调用官方只读接口 `GET api.deepseek.com/user/balance`，展示币种、
   总额、充值额、赠送额（支持 CNY/USD 符号映射）
-- **aicodewith**：推理网关不提供余额端点（2026-12 实测 billing 路径均为空壳），
-  展示占位提示不发请求；待官方提供 API 后在 `balance_providers.py` 替换为真查询
+- **aicodewith**：调用主站平台查询接口 `GET aicodewith.ai/api/v1/balance`（Bearer，
+  官方文档 docs.aicodewith.ai/zh/docs/developer-platform-auth）；充值额按
+  `balance - bonus_balance` 十进制推导（负值兜 0），`kind` 产生 `balance`
+- **查询降频缓存**：余额结果本地缓存于 `~/.cache/glmu/balance-cache.json`（权限 600、
+  不含 token）——成功条目 16 分钟内复用、失败条目 5 分钟内不重试。背景：aicodewith
+  官方限流口径为每 key 10 秒 1 次，且实测触发 429 后还有约 15 分钟的惩罚窗口
+  （`x-ratelimit-reset` 指向重置点），小组件每分钟轮询必须由缓存挡住，否则持续 429；
+  GLM 用量查询不受影响，仍按刷新周期实时查询
 - `--json` 输出增加 `balances` 数组（`{name, ok, kind, currency, total, granted,
-  topped_up, error}`，`kind` 为 `balance`/`placeholder`），纯增量字段，旧消费方不受影响
+  topped_up, error}`，`kind` 当前仅产生 `balance`；`placeholder` 为历史占位取值、
+  仅旧数据中出现，消费方应容忍），纯增量字段，旧消费方不受影响
 
 ### 3. Windows 悬浮小组件
 
@@ -98,7 +104,11 @@ API 余额
   上行为简写 `01-w`/`02-z`（序号 + 首字母，统一蓝色），下行为百分比（按已用阈值绿/黄/红着色）；
   无该维度的订阅收起下行只显示简写，查询失败下行标 `✗`；悬停 chip 可看该订阅剩余额度与重置点，
   悬停整体可看更新时间
-- **API 余额卡片**：展开区尾部展示"API 余额"卡片（deepseek 实查余额 / aicodewith 占位提示）；
+- **状态栏余额 chip**：订阅 chip 之后为每个 API 账户追加一枚余额 chip（身份色规则同订阅 chip）：
+  上行服务商名**前两字母**（`de`/`ai`，防止 chip 过宽；完整名悬停可见），下行 `{币种符号}{总额}`
+  两位小数（如 `¥168.92`）；余额查询失败下行标红 `✗`；悬停可看完整余额（含充值/赠送）。
+  历史 `placeholder` 条目与旧版 JSON（无 `balances` 字段）不追加 chip
+- **API 余额卡片**：展开区尾部展示"API 余额"卡片（deepseek / aicodewith 均实查余额）；
   旧版本 JSON（无 `balances` 字段）自动跳过，不报错
 - **交互**：
   - 点击标题栏 → 手动刷新（折叠状态下点击 → 展开并刷新）
@@ -121,7 +131,8 @@ API 余额
 ## 安全说明
 
 - API Key / Token 仅从环境变量与本地 profile 文件读取，任何输出中都不会打印明文
-- 用量查询调用智谱官方只读监控接口、余额查询调用 DeepSeek 官方只读接口，均不产生扣费或配置变更
+- 用量查询调用智谱官方只读监控接口、余额查询调用 DeepSeek 官方只读接口与
+  aicodewith 主站平台只读查询接口，均不产生扣费或配置变更
 
 ## 已知限制
 

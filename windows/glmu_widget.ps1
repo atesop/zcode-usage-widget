@@ -278,14 +278,18 @@ function Add-ProfileBlock($prof) {
     $script:contentPanel.Children.Add($card) | Out-Null
 }
 
-function Format-BalanceValue($b) {
-    # 余额条目值展示："¥168.92（充值 168.92 · 赠送 0.00）"（币种符号映射，未收录用代码）
-    $sym = switch ([string]$b.currency) {
+function Get-CurrencySymbol([string]$code) {
+    # 币种代码 → 展示符号（未收录用代码本身）
+    switch ($code) {
         "CNY" { '¥' }
         "USD" { '$' }
-        default { [string]$b.currency }
+        default { $code }
     }
-    return ("{0}{1}（充值 {2} · 赠送 {3}）" -f $sym, $b.total, $b.topped_up, $b.granted)
+}
+
+function Format-BalanceValue($b) {
+    # 余额条目值展示："¥168.92（充值 168.92 · 赠送 0.00）"
+    return ("{0}{1}（充值 {2} · 赠送 {3}）" -f (Get-CurrencySymbol ([string]$b.currency)), $b.total, $b.topped_up, $b.granted)
 }
 
 function Add-BalanceBlock($balances) {
@@ -322,7 +326,7 @@ function Add-BalanceBlock($balances) {
             $row.Text = [string]$b.name + "  " + (Format-BalanceValue $b)
             $row.Foreground = Get-Brush $script:COLOR_TEXT
         } elseif ([string]$b.kind -eq "placeholder") {
-            # 占位（如 aicodewith 无余额接口）：非失败，暗色展示
+            # 历史占位条目（仅旧版 JSON 出现，新版查询不再产生）：非失败，暗色展示
             $row.Text = [string]$b.name + "  " + $b.error
             $row.Foreground = Get-Brush $script:COLOR_DIM
         } else {
@@ -420,6 +424,35 @@ function Set-QuotaStatus($data) {
         } else {
             $lines[1].Visibility = "Collapsed"
             $line = ($label + "（" + $res.level + "）无小时窗口维度")
+        }
+        $chip.ToolTip = $line
+        $tip += $line
+        $script:statusHost.Children.Add($chip) | Out-Null
+    }
+
+    # 余额 chip：订阅 chip 之后追加，收起态可见各 API 账户余额
+    # 旧 JSON 无 balances 字段时 @($null) 单元素空转，安全跳过；placeholder（历史数据）不占 chip
+    foreach ($b in @($data.balances)) {
+        if (-not $b) { continue }
+        if (-not $b.ok -and [string]$b.kind -eq "placeholder") { continue }
+        $label = [string]$b.name
+        $chip = New-QuotaChip (Get-AccentFor $label)
+        if (-not $first) { $chip.Margin = "5,0,0,0" }
+        $first = $false
+        $lines = $chip.Child.Children
+        # 上行截前两字母防 chip 过宽（deepseek→de / aicodewith→ai）；完整名进 ToolTip
+        $lines[0].Text = $label.Substring(0, [Math]::Min(2, $label.Length))
+        $lines[0].Foreground = Get-Brush $script:COLOR_ACCENT
+        if ($b.ok) {
+            $amt = 0.0
+            if ($b.total) { $amt = [double]$b.total }
+            $lines[1].Text = ("{0}{1:0.00}" -f (Get-CurrencySymbol ([string]$b.currency)), $amt)
+            $lines[1].Foreground = Get-Brush $script:COLOR_TEXT
+            $line = ($label + " 余额 " + (Format-BalanceValue $b))
+        } else {
+            $lines[1].Text = "✗"
+            $lines[1].Foreground = Get-Brush $script:COLOR_RED
+            $line = ($label + " 余额查询失败: " + $b.error)
         }
         $chip.ToolTip = $line
         $tip += $line
